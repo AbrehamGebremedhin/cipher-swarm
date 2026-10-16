@@ -1,0 +1,24 @@
+"""Run lifecycle helpers shared by the CLI, eval and tests."""
+from __future__ import annotations
+
+from typing import Optional, Sequence
+
+from .rules import TOPICS
+from .store import Store
+
+
+def submit_run(store: Store, run_id: str, symbols: Sequence[str], topics: Sequence[str] = TOPICS,
+               token_cap: int = 2_000_000, call_cap: int = 5_000) -> None:
+    store.create_run(run_id, token_cap=token_cap, call_cap=call_cap,
+                     meta={"symbols": list(symbols), "topics": list(topics)})
+    store.submit(run_id, "plan", "plan", {"symbols": list(symbols), "topics": list(topics)}, max_attempts=3, priority=9)
+
+
+def get_brief(store: Store, run_id: str) -> Optional[dict]:
+    synth = [t for t in store.tasks(run_id, "synth") if t["status"] == "done"]
+    return synth[0]["result"]["brief"] if synth else None
+
+
+def get_refuted(store: Store, run_id: str) -> dict:
+    synth = [t for t in store.tasks(run_id, "synth") if t["status"] == "done"]
+    return synth[0]["result"]["refuted"] if synth else {}
