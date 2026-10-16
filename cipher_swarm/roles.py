@@ -45,6 +45,7 @@ class Ctx:
     snap: Snapshot
     universe: dict
     cancel: threading.Event
+    ledger: object = None
 
 
 def cell_key(sym: str, topic: str) -> str:
@@ -91,6 +92,9 @@ def plan(claim: Claim, ctx: Ctx) -> Outcome:
     if claim.payload.get("allocate", True):
         from .alloc_roles import plan_children
         children += plan_children()
+    if claim.payload.get("ledger", False):
+        from .defense import plan_children as defense_children
+        children += defense_children(claim.payload.get("allocate", True))
     return Outcome({"cells": len(cells)}, children)
 
 
@@ -226,6 +230,10 @@ def synth(claim: Claim, ctx: Ctx) -> Outcome:
 HANDLERS = {"plan": plan, "research": research, "verify": verify, "synth": synth}
 from .alloc_roles import HANDLERS as _ALLOC_HANDLERS  # noqa: E402  (allocation agents, same swarm)
 HANDLERS.update(_ALLOC_HANDLERS)
+from .defense import HANDLERS as _DEFENSE_HANDLERS  # noqa: E402  (ledger anchoring, challenge and defense)
+HANDLERS.update(_DEFENSE_HANDLERS)
+# Ordinary workers never claim `anchor`: only the dedicated anchor worker holds ledger write access.
+WORKER_ROLES = [r for r in HANDLERS if r != "anchor"]
 
 
 def handle(claim: Claim, ctx: Ctx) -> Outcome:

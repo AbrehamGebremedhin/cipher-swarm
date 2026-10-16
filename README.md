@@ -9,12 +9,16 @@ This is a learning project: the point is the coordination substrate and verifiab
 ```bash
 python -m cipher_swarm snapshot --out snap.db                       # synthetic data
 python -m cipher_swarm snapshot --out snap.db --source live         # Binance + Hyperliquid public APIs (untested, see below)
-python -m cipher_swarm run --db swarm.db --snapshot snap.db --workers 4 --out brief.json --alloc-out allocation.json
+python -m cipher_swarm run --db swarm.db --snapshot snap.db --workers 4 --out brief.json \
+    --alloc-out allocation.json --defense-out defense.json            # local ledger by default
+python -m cipher_swarm run ... --ledger hedera:testnet               # needs HEDERA_OPERATOR_ID / HEDERA_OPERATOR_KEY
+python -m cipher_swarm verify-ledger --db swarm.db --run-id <id> --ledger local:ledger.db
+python -m cipher_swarm prove --db swarm.db --run-id <id> --event 42 --ledger local:ledger.db
 python -m cipher_swarm gate --brief brief.json                      # what the risk kernel runs before trusting a brief
 python -m cipher_swarm replay --db swarm.db --run-id <id> --snapshot snap.db
 python -m cipher_swarm kill --db swarm.db --run-id <id>             # kill switch
 python -m cipher_swarm eval --workers 1,4 --profiles clean,faulty
-python -W ignore -m unittest discover -s tests                      # 127 tests, ~75s
+python -W ignore -m unittest discover -s tests                      # 147 tests, ~3 min
 ```
 
 ## How it works
@@ -43,6 +47,8 @@ Stage 2 only does real work if stage 1 was refuted or lost; otherwise both stage
 | Supervisor with real SIGKILL chaos | `supervisor.py` | Crash recovery is only believable if processes actually die |
 | Live exporter | `live.py` | Turning public APIs into a frozen, auditable snapshot |
 | Allocation and risk agents | `allocation.py`, `alloc_roles.py` | Sizing as research: deterministic proposals, verified risk claims, a separate research-only output |
+| Ledger anchoring | `ledger.py`, `store.py` | Hash-chained event log, Merkle anchors on Hedera, proofs for single steps, full-run audits |
+| Challenge and defense | `defense.py` | Agents defend results by citing anchored steps; a code judge decides |
 
 ## Research topics (tools)
 
@@ -100,6 +106,48 @@ The position model is stylized and documented in `allocation.py`. A carry leg is
 
 **First finding (synthetic data, but it comes from leverage, not the data):** with the placeholder 3x short perp, a +40% squeeze liquidates every carry leg. If the price then reverts, the lost margin costs 12–16% of capital, breaching the 10% stress limit under **every** method. At 2x or 1.5x nothing is liquidated and the worst scenario loss is under 1%. Leverage on the short leg matters far more than the choice of sizing method.
 
+## Ledger (Hedera) and the defense round
+
+**What goes on chain.** Every event the swarm records (task claimed, tool call, model call and response, completion, failure, retry) is hash-chained per run in the local store: `h = sha256(prev_h || event)`. The dedicated anchor worker posts small messages to a Hedera Consensus Service topic:
+- `anchor:research` runs after the brief and allocation. It posts the Merkle root over every new step and the chain head.
+- `anchor:final` runs after the defense round. It posts the root over the rest, plus the digests of `brief.json`, `allocation.json` and `defense.json`.
+
+That's two messages per run, each under the 1 KB HCS limit. The full data stays in the files, because the brief alone is about 60 KB.
+
+**What it proves, and what it doesn't.** It proves that a step existed no later than its anchor's consensus time, and that nothing recorded before an anchor has been changed since. It does not prove a step is correct; the verifier and the judge do that. One practical use is a credible track record: research that is timestamped before the market moved can't be rewritten after the fact.
+
+**Checks:**
+- `verify-ledger` recomputes the whole chain, every anchor's root, and compares each with the message on the ledger.
+- `prove --event N` gives a Merkle path from one step to its on-chain anchor.
+- Tests cover an edited event, an attacker who edits an event *and* recomputes the entire local chain (caught by the anchor), and a tampered local anchor record.
+
+**Key custody.** Only the anchor worker gets write access. The supervisor strips `HEDERA_OPERATOR_KEY` from every other worker. Everyone else, including the judge, only reads. Hedera topics are created with a submit key, so only your operator can post.
+
+**Defense round** (agents defend the research the money depends on):
+
+| Step | Who | Does |
+|---|---|---|
+| `defense_plan` | code | Picks the cells that any allocation proposal's eligibility relied on (max 16) |
+| `challenge` | LLM | Picks one parameter change from an allowlist (`rules.PERTURBATIONS`, e.g. trend over 3 or 14 days instead of 7) and says why. Off-list challenges are rejected |
+| `defend` | LLM | Calls `cite_steps` (its own anchored steps, with Hedera topic and sequence) and `sensitivity`, then defends or concedes with citations |
+| `judge` | code | Every citation must be a step of the task that produced the cell, anchored in exactly the cited ledger message, and provable to it. Must cite the tool call and the completion. Every sensitivity claim and the challenge are recomputed |
+
+Verdicts:
+- **upheld:** the result survives the challenge and the citations hold up.
+- **conceded:** the defender gave in although the result would have survived.
+- **fragile:** the label flips under the challenge. `overclaim` is true if the defender still argued it holds.
+- **unproven:** citations are missing, fake, or the defender made a false sensitivity claim.
+
+Nothing in the defense changes a number in the brief. It tells you how much to trust it. Under the allowed parameter changes, about 12% of labels flip on the synthetic data, so "fragile" is a real outcome, not a formality.
+
+**Status:** the local ledger (a SQLite file that mimics HCS) is fully tested. `HederaLedger` (`hiero_sdk_python` for writes, mirror node REST for reads) is **written but has not run against testnet**, because the build sandbox has no network. Its mirror-node parsing is tested with fakes. Replay compares the brief and allocation only. The defense isn't replayed, because its citations point at the original run's ledger; it is verified with `verify-ledger` instead.
+
+To try it on testnet:
+1. Create a testnet account at portal.hedera.com.
+2. `pip install hiero_sdk_python`
+3. `export HEDERA_OPERATOR_ID=0.0.x HEDERA_OPERATOR_KEY=<DER ECDSA key>`
+4. Run with `--ledger hedera:testnet`. Optionally set `SWARM_LEDGER_TOPIC=0.0.y` to reuse a topic.
+
 ## Eval (24 symbols x 9 topics = 216 cells, plus 4 methods x 3 risk topics; 919 tasks; mock model at 0.1 s latency)
 
 | config | wall s | dead | retries | SIGKILLs | coverage | wrong results | caught | missed | leaked |
@@ -135,4 +183,5 @@ The parse and join layer is tested against API-shaped fixtures (`tests/test_live
 - No sceptic role yet (walk-forward, Deflated Sharpe Ratio, Probability of Backtest Overfitting), and no event flags from announcements or token unlocks (these need a quote-checking verifier).
 - No paper-trading harness yet to compare allocation proposals against the kernel's own sizing over time. That's the step that would show whether any of this is worth more than the kernel's defaults.
 - Stress scenarios are a fixed set of shocks; there is no path simulation, no margin top-ups and no cross-venue failure modelling.
-- No UI. The `events` table is the feed for one: every claim, retry, tool call, LLM call, kill and completion is a timestamped row with worker and task id.
+- No UI. The `events` table is the feed for one: every claim, retry, tool call, LLM call, kill and completion is a timestamped, hash-chained row with worker and task id, and the anchors table links rows to Hedera messages.
+- The eval harness runs without the ledger; the defense round is covered by `tests/test_e2e_defense.py`.

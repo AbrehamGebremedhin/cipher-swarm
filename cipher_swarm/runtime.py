@@ -8,11 +8,13 @@ from .store import Store
 
 
 def submit_run(store: Store, run_id: str, symbols: Sequence[str], topics: Sequence[str] = TOPICS,
-               token_cap: int = 2_000_000, call_cap: int = 5_000, allocate: bool = True) -> None:
+               token_cap: int = 2_000_000, call_cap: int = 5_000, allocate: bool = True,
+               ledger: bool = False) -> None:
+    """ledger=True adds anchoring plus challenge/defense; the supervisor must then be given a ledger spec."""
     store.create_run(run_id, token_cap=token_cap, call_cap=call_cap,
-                     meta={"symbols": list(symbols), "topics": list(topics), "allocate": allocate})
-    store.submit(run_id, "plan", "plan", {"symbols": list(symbols), "topics": list(topics), "allocate": allocate},
-                 max_attempts=3, priority=9)
+                     meta={"symbols": list(symbols), "topics": list(topics), "allocate": allocate, "ledger": ledger})
+    store.submit(run_id, "plan", "plan", {"symbols": list(symbols), "topics": list(topics), "allocate": allocate,
+                                          "ledger": ledger}, max_attempts=3, priority=9)
 
 
 def get_brief(store: Store, run_id: str) -> Optional[dict]:
@@ -27,4 +29,9 @@ def get_refuted(store: Store, run_id: str) -> dict:
 
 def get_allocation(store: Store, run_id: str) -> Optional[dict]:
     t = [x for x in store.tasks(run_id, "alloc_report") if x["status"] == "done"]
+    return t[0]["result"]["report"] if t else None
+
+
+def get_defense(store: Store, run_id: str) -> Optional[dict]:
+    t = [x for x in store.tasks(run_id, "defense_report") if x["status"] == "done"]
     return t[0]["result"]["report"] if t else None

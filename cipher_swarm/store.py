@@ -15,6 +15,7 @@ Everything the swarm needs to survive failure lives here, in one SQLite file:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import threading
@@ -25,6 +26,14 @@ from typing import Any, Callable, Optional, Sequence
 
 TERMINAL = ("done", "dead", "skipped")
 _TERMINAL_SQL = "('done','dead','skipped')"
+
+
+GENESIS = "0" * 64
+
+
+def event_hash(prev: str, ts: float, run_id: str, task_id, worker, kind: str, data_json: str) -> str:
+    body = json.dumps([prev, repr(float(ts)), run_id, task_id, worker, kind, data_json], separators=(",", ":"))
+    return hashlib.sha256(body.encode()).hexdigest()
 
 
 class StaleLease(Exception):
@@ -76,9 +85,26 @@ CREATE TABLE IF NOT EXISTS events(
   task_id INTEGER,
   worker TEXT,
   kind TEXT NOT NULL,
-  data TEXT NOT NULL DEFAULT '{}'
+  data TEXT NOT NULL DEFAULT '{}',
+  prev TEXT NOT NULL,
+  h TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id, seq);
+CREATE TABLE IF NOT EXISTS anchors(
+  run_id TEXT NOT NULL,
+  anchor_no INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  from_seq INTEGER NOT NULL,
+  to_seq INTEGER NOT NULL,
+  n INTEGER NOT NULL,
+  root TEXT NOT NULL,
+  head TEXT NOT NULL,
+  topic_id TEXT NOT NULL,
+  hcs_seq INTEGER NOT NULL,
+  consensus_ts TEXT NOT NULL,
+  message TEXT NOT NULL,
+  PRIMARY KEY(run_id, anchor_no)
+);
 """
 
 
@@ -139,9 +165,14 @@ class Store:
             raise
 
     def _event(self, c, run_id, kind, task_id=None, worker=None, data=None):
+        """Append to the run's hash chain: h = sha256(prev_h || canonical(fields)).
+        Runs inside the caller's write transaction, so the chain can't fork."""
+        row = c.execute("SELECT h FROM events WHERE run_id=? ORDER BY seq DESC LIMIT 1", (run_id,)).fetchone()
+        prev = row["h"] if row else GENESIS
+        ts, d = self.clock(), json.dumps(data or {}, sort_keys=True)
         c.execute(
-            "INSERT INTO events(ts, run_id, task_id, worker, kind, data) VALUES (?,?,?,?,?,?)",
-            (self.clock(), run_id, task_id, worker, kind, json.dumps(data or {}, sort_keys=True)),
+            "INSERT INTO events(ts, run_id, task_id, worker, kind, data, prev, h) VALUES (?,?,?,?,?,?,?,?)",
+            (ts, run_id, task_id, worker, kind, d, prev, event_hash(prev, ts, run_id, task_id, worker, kind, d)),
         )
 
     def _backoff(self, attempts: int) -> float:
@@ -372,6 +403,23 @@ class Store:
             p += list(kinds)
         q += " ORDER BY seq"
         return [{**dict(r), "data": json.loads(r["data"])} for r in self._conn().execute(q, p)]
+
+    def raw_events(self, run_id: str, from_seq: int = 0, to_seq: Optional[int] = None) -> list[dict]:
+        q, p = "SELECT * FROM events WHERE run_id=? AND seq>?", [run_id, from_seq]
+        if to_seq is not None:
+            q += " AND seq<=?"
+            p.append(to_seq)
+        return [dict(r) for r in self._conn().execute(q + " ORDER BY seq", p)]
+
+    def add_anchor(self, rec: dict):
+        with self._tx() as c:
+            c.execute("""INSERT INTO anchors(run_id, anchor_no, kind, from_seq, to_seq, n, root, head, topic_id,
+                         hcs_seq, consensus_ts, message) VALUES (:run_id,:anchor_no,:kind,:from_seq,:to_seq,:n,:root,
+                         :head,:topic_id,:hcs_seq,:consensus_ts,:message)""", rec)
+
+    def anchors(self, run_id: str) -> list[dict]:
+        return [dict(r) for r in self._conn().execute(
+            "SELECT * FROM anchors WHERE run_id=? ORDER BY anchor_no", (run_id,))]
 
     def get_task(self, task_id: int) -> dict:
         r = self._conn().execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()

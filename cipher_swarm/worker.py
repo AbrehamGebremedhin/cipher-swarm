@@ -17,6 +17,7 @@ from typing import Callable, Optional
 
 from . import roles
 from .guards import BudgetExceeded, Cancelled, Killed, LoopDetected, TaskBudget, Unrecoverable
+from .ledger import ledger_from_env
 from .llm import GuardedLLM, make_llm
 from .snapshot import Snapshot, load_universe
 from .store import Claim, StaleLease, Store
@@ -38,8 +39,10 @@ class CrashLLM:
 class Worker:
     def __init__(self, db: str, worker_id: str, run_id: str, snapshot_path: str, universe: dict,
                  llm_factory: Callable[[], object] = make_llm, lease_s: float = 10.0, poll_s: float = 0.05,
-                 budget: Optional[TaskBudget] = None):
+                 budget: Optional[TaskBudget] = None, roles_filter: Optional[list] = None, ledger=None):
         self.store = Store(db)
+        self.roles_filter = roles_filter
+        self.ledger = ledger if ledger is not None else ledger_from_env()
         self.id, self.run_id = worker_id, run_id
         self.snap = Snapshot(snapshot_path)
         self.universe = universe
@@ -49,7 +52,7 @@ class Worker:
 
     def run(self):
         while not self.store.run_terminal(self.run_id):
-            claim = self.store.claim(self.id, run_id=self.run_id, lease_s=self.lease_s)
+            claim = self.store.claim(self.id, roles=self.roles_filter, run_id=self.run_id, lease_s=self.lease_s)
             if claim is None:
                 time.sleep(self.poll_s)
                 continue
@@ -75,7 +78,7 @@ class Worker:
         if p > 0:
             llm = CrashLLM(llm, p)
         guarded = GuardedLLM(llm, self.store, claim, self.id, self.budget, cancel)
-        ctx = roles.Ctx(self.store, claim, self.id, guarded, self.snap, self.universe, cancel)
+        ctx = roles.Ctx(self.store, claim, self.id, guarded, self.snap, self.universe, cancel, self.ledger)
         try:
             out = roles.handle(claim, ctx)
             self.store.complete(claim.task_id, self.id, claim.fence, out.result, out.children)
@@ -109,8 +112,10 @@ def main(argv=None):
     ap.add_argument("--snapshot", required=True)
     ap.add_argument("--universe", default=None)
     ap.add_argument("--lease", type=float, default=10.0)
+    ap.add_argument("--roles", default=None, help="comma list of roles this worker may claim (default: all but anchor)")
     a = ap.parse_args(argv)
-    Worker(a.db, a.id, a.run, a.snapshot, load_universe(a.universe), lease_s=a.lease).run()
+    rf = a.roles.split(",") if a.roles else roles.WORKER_ROLES
+    Worker(a.db, a.id, a.run, a.snapshot, load_universe(a.universe), lease_s=a.lease, roles_filter=rf).run()
     return 0
 
 

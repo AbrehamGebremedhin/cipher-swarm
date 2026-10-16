@@ -217,3 +217,18 @@ ALL_TOPIC_TOOL = {**TOPIC_TOOL, **RISK_TOPIC_TOOL}
 ALL_TOPIC_METRICS = {**TOPIC_METRICS, **RISK_TOPIC_METRICS}
 ALL_LABELS = {**LABELS, **RISK_LABELS}
 ALL_LABELERS = {**LABELERS, **RISK_LABELERS}
+
+
+# ---- challenge allowlist: parameter changes a challenger may ask the judge to recompute -----
+# Each tests whether a label survives a reasonable alternative choice of window or assumption.
+PERTURBATIONS = {
+    "funding": {"periods": [9, 42]},
+    "trend": {"bars": [72, 336]},
+    "vol": {"short": [12, 48]},
+    "carry": {"window": [9, 42], "hold_days": [7.0, 30.0]},
+    "xvenue": {"hours": [72, 336]},
+    "liq": {"vol_window": [72, 336]},
+    "volfc": {"garch_window": [360, 1440]},
+    "regime": {"q_": [12, 48]},
+    "oi_check": {"window": [72, 336]},
+}

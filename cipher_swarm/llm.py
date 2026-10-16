@@ -60,6 +60,10 @@ class MockLLM:
         if self.latency_s:
             time.sleep(self.latency_s)
         task = json.loads(messages[1]["content"])
+        if task.get("task") in ("challenge", "defend"):
+            out = self._debate(task, messages, meta)
+            out.tokens = _est_tokens(messages, out.to_dict())
+            return out
         topic = task["topic"]
         if task.get("task") == "risk":
             skey, subject, args, decoy = "subject", task["subject"], task["args"], "decoy_method"
@@ -102,6 +106,49 @@ class MockLLM:
             out = LLMResponse(json.dumps({"findings": findings}), [])
         out.tokens = _est_tokens(messages, out.to_dict())
         return out
+
+
+    def _debate(self, task, messages, meta) -> "LLMResponse":
+        """Challenger and defender behaviour. Faults: off-list challenge, fake citation (wrong event or wrong
+        ledger reference), false sensitivity claim, and over-claiming (defending a label that flips)."""
+        rng = random.Random(f"{self.seed}:{meta['idem_key']}:{meta['attempt']}")
+        bad = rng.random() < self.p["hallucinate"]
+        mode = rng.choice(["fake_event", "fake_anchor", "false_sensitivity", "overclaim"])
+        tool_msgs = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
+        cell = task["cell"]
+        if task["task"] == "challenge":
+            if not tool_msgs:
+                return LLMResponse(None, [ToolCall("c0", "perturbations", {"cell": cell})])
+            allowed = tool_msgs[0]["data"]["allowed"]
+            param = sorted(allowed)[rng.randrange(len(allowed))]
+            value = allowed[param][rng.randrange(len(allowed[param]))]
+            if bad:
+                value = 99999  # not on the allowlist; the handler rejects it and the task is retried
+            return LLMResponse(json.dumps({"cell": cell, "param": param, "value": value,
+                                           "reason": f"label may depend on the {param} choice"}), [])
+        ch = task["challenge"]
+        if not tool_msgs:
+            return LLMResponse(None, [ToolCall("c0", "cite_steps", {"cell": cell})])
+        if len(tool_msgs) == 1:
+            return LLMResponse(None, [ToolCall("c1", "sensitivity", {"cell": cell, "param": ch["param"], "value": ch["value"]})])
+        steps, sens = tool_msgs[0]["data"], tool_msgs[1]["data"]
+        cites = [{"event_seq": x["event_seq"], "topic_id": x["anchor"]["topic_id"],
+                  "hcs_sequence": x["anchor"]["hcs_sequence"]}
+                 for x in steps["steps"] if x["anchor"] and x["kind"] in ("tool_call", "completed")]
+        holds = sens["label"] == steps["label"]
+        out = {"cell": cell, "position": "defend" if holds else "concede", "citations": cites,
+               "sensitivity": [{"param": sens["param"], "value": sens["value"], "label": sens["label"]}],
+               "argument": "label holds under the challenge" if holds else "label changes; conceding"}
+        if bad and cites:
+            if mode == "fake_event":
+                cites[0]["event_seq"] += 100000
+            elif mode == "fake_anchor":
+                cites[0]["hcs_sequence"] += 7
+            elif mode == "false_sensitivity":
+                out["sensitivity"][0]["label"] = "made_up_label"
+            elif not holds:
+                out["position"] = "defend"  # overclaim
+        return LLMResponse(json.dumps(out), [])
 
 
 # ---------------------------------------------------------------- replay

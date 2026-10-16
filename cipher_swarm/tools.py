@@ -58,12 +58,12 @@ def trend_stats(snap: Snapshot, symbol: str, bars: int = 168) -> dict:
     }
 
 
-def vol_stats(snap: Snapshot, symbol: str) -> dict:
+def vol_stats(snap: Snapshot, symbol: str, short: int = 24) -> dict:
     closes = [r[4] for r in snap.candles(symbol, 169)]
     if len(closes) < 100:
         raise ToolError("insufficient candle data")
     lr = _logrets(closes)
-    s24, s168 = statistics.pstdev(lr[-24:]), statistics.pstdev(lr)
+    s24, s168 = statistics.pstdev(lr[-short:]), statistics.pstdev(lr)
     ann = math.sqrt(HOURS_PER_YEAR) * 100
     return {
         "rv24_pct": round(s24 * ann, 6),
@@ -83,12 +83,12 @@ def _closes(snap: Snapshot, symbol: str, n: int, need: int) -> list[float]:
     return closes
 
 
-def carry_stats(snap: Snapshot, symbol: str) -> dict:
+def carry_stats(snap: Snapshot, symbol: str, window: int = 21, hold_days: float = COSTS["hold_days"]) -> dict:
     """Sleeve A: is the funding carry worth it after costs, and how long does it tend to last?"""
     rates = [r[1] for r in snap.funding(symbol, 180)]
     if len(rates) < 60:
         raise ToolError("insufficient funding data")
-    recent = rates[-21:]  # 7 days of 8h periods
+    recent = rates[-window:]  # default 7 days of 8h periods
     mean = sum(recent) / len(recent)
     fund_apr = q.annualize_funding_pct(mean, INTERVAL_H["binance"])
     prem = [r[1] for r in snap.premium(symbol, 24)]
@@ -96,7 +96,7 @@ def carry_stats(snap: Snapshot, symbol: str) -> dict:
         raise ToolError("insufficient premium data")
     hl = q.half_life_periods(rates)
     return {
-        "net_apr_pct": _r(fund_apr - q.amortized_cost_apr_pct(COSTS["round_trip_bps"], COSTS["hold_days"])),
+        "net_apr_pct": _r(fund_apr - q.amortized_cost_apr_pct(COSTS["round_trip_bps"], hold_days)),
         "funding_apr_pct": _r(fund_apr),
         "breakeven_periods": _r(q.breakeven_periods(COSTS["round_trip_bps"], mean)),
         "half_life_h": _r(min(q.CAP * 8, hl * INTERVAL_H["binance"])),
@@ -104,23 +104,23 @@ def carry_stats(snap: Snapshot, symbol: str) -> dict:
     }
 
 
-def xvenue_stats(snap: Snapshot, symbol: str) -> dict:
-    """Sleeve A: Hyperliquid vs Binance funding over the last 7 days, both annualized."""
-    hl = [r[1] for r in snap.funding_hl(symbol, 168)]
-    if len(hl) < 100:
+def xvenue_stats(snap: Snapshot, symbol: str, hours: int = 168) -> dict:
+    """Sleeve A: Hyperliquid vs Binance funding over the same recent window, both annualized."""
+    hl = [r[1] for r in snap.funding_hl(symbol, hours)]
+    if len(hl) < max(24, int(hours * 0.6)):
         raise ToolError("no Hyperliquid funding for this symbol (not listed or no data)")
-    bn = [r[1] for r in snap.funding(symbol, 21)]
-    if len(bn) < 10:
-        raise ToolError("insufficient Binance funding data")
+    bn = [r[1] for r in snap.funding(symbol, max(3, hours // 8))]
+    if len(bn) < 3:
+        raise ToolError("insufficient Binance funding data")  # need >= 10 periods
     hl_apr = q.annualize_funding_pct(sum(hl) / len(hl), INTERVAL_H["hyperliquid"])
     bn_apr = q.annualize_funding_pct(sum(bn) / len(bn), INTERVAL_H["binance"])
     return {"hl_apr_pct": _r(hl_apr), "binance_apr_pct": _r(bn_apr), "spread_apr_pct": _r(hl_apr - bn_apr)}
 
 
-def liq_stats(snap: Snapshot, symbol: str) -> dict:
+def liq_stats(snap: Snapshot, symbol: str, vol_window: int = 168) -> dict:
     """Sleeve A risk: chance the short perp leg touches its liquidation price (driftless model)."""
-    bars = [r[1:5] for r in snap.candles(symbol, 169)]
-    if len(bars) < 100:
+    bars = [r[1:5] for r in snap.candles(symbol, vol_window + 1)]
+    if len(bars) < min(100, vol_window):
         raise ToolError("insufficient candle data")
     cc = statistics.variance(q.log_returns([b[3] for b in bars]))
     sigma = max(q.yang_zhang_var(bars), cc) ** 0.5  # risk tool: take the more pessimistic estimator
@@ -133,14 +133,14 @@ def liq_stats(snap: Snapshot, symbol: str) -> dict:
     }
 
 
-def volfc_stats(snap: Snapshot, symbol: str) -> dict:
+def volfc_stats(snap: Snapshot, symbol: str, garch_window: int = 720) -> dict:
     """Sleeve B sizing: realized vol (Yang-Zhang, 7d) vs next-24h forecasts from GARCH(1,1) and HAR."""
     bars = [r[1:5] for r in snap.candles(symbol, 169)]
     closes = _closes(snap, symbol, 1441, 500)
     r = q.log_returns(closes)
     yz = q.annualized_vol_pct(q.yang_zhang_var(bars))
     cc = q.annualized_vol_pct(statistics.variance(r[-168:]))
-    g = q.annualized_vol_pct(q.garch_horizon_var(q.garch11_fit(r[-720:]), 24) / 24)
+    g = q.annualized_vol_pct(q.garch_horizon_var(q.garch11_fit(r[-garch_window:]), 24) / 24)
     h = q.annualized_vol_pct(q.har_forecast_var(r, 24) / 24)
     # Forecasts are close-to-close models, so compare them with close-to-close realized vol;
     # mixing in the range-based estimator would bake its bias into the label.
@@ -150,16 +150,17 @@ def volfc_stats(snap: Snapshot, symbol: str) -> dict:
     }
 
 
-def regime_stats(snap: Snapshot, symbol: str) -> dict:
-    """Sleeve B gate: are 30 days of hourly returns trending, mean-reverting or a random walk?"""
+def regime_stats(snap: Snapshot, symbol: str, q_: int = 24) -> dict:
+    """Sleeve B gate: are 30 days of hourly returns trending, mean-reverting or a random walk?
+    q_ is the variance-ratio horizon; the metric keeps its name vr_24 for schema stability."""
     r = q.log_returns(_closes(snap, symbol, 721, 400))
-    vr, z = q.variance_ratio(r, 24)
+    vr, z = q.variance_ratio(r, q_)
     return {"vr_24": _r(vr), "vr_z": _r(z), "hurst": _r(q.hurst_rs(r))}
 
 
-def oi_check(snap: Snapshot, symbol: str) -> dict:
-    """Data integrity: open interest may not change by more than the volume traded (7 days, hourly)."""
-    rows = snap.oi(symbol, 169)
+def oi_check(snap: Snapshot, symbol: str, window: int = 168) -> dict:
+    """Data integrity: open interest may not change by more than the volume traded (default 7 days, hourly)."""
+    rows = snap.oi(symbol, window + 1)
     if len(rows) < 48:
         raise ToolError("insufficient open-interest data")
     oi, vol = [x[1] for x in rows], [x[2] for x in rows]
@@ -226,3 +227,15 @@ def compute_cell(snap: Snapshot, trading: list[str], topic: str, symbol: str) ->
     """Independent recomputation used by the verifier and the reference brief."""
     box = ToolBox(snap, trading, set(REGISTRY))
     return box.call(TOPIC_TOOL[topic], {"symbol": symbol})["data"]
+
+
+def compute_cell_params(snap: Snapshot, trading: list[str], topic: str, symbol: str, params: dict) -> dict:
+    """Recompute a cell with challenger-chosen parameters. Only allowlisted (param, value) pairs."""
+    from .rules import PERTURBATIONS
+    allowed = PERTURBATIONS.get(topic, {})
+    for k, v in params.items():
+        if k not in allowed or v not in allowed[k]:
+            raise ToolError(f"perturbation {k}={v!r} not allowed for {topic}")
+    if symbol not in set(trading):
+        raise ToolError(f"symbol {symbol!r} is not in the trading universe")
+    return REGISTRY[TOPIC_TOOL[topic]].fn(snap, symbol, **params)
