@@ -154,3 +154,66 @@ def rules_text(topic: str | None = None) -> str:
     if topic:
         return f"{topic}: {_RULES_TEXT[topic]}"
     return " ".join(f"{t}: {_RULES_TEXT[t]}" for t in TOPICS)
+
+
+# ---- allocation research (research-only; never read by the risk kernel) ------
+# PLACEHOLDERS: set from Cipher v2's real policy before trusting any comparison.
+ALLOC = {
+    "sleeve_budget": {"A": 0.70, "B": 0.30},  # share of capital per sleeve
+    "coin_cap": 0.15,          # max share of capital per coin; capped excess stays in cash
+    "kelly_fraction": 0.25,
+    "shrink": 0.30,            # covariance shrinkage toward the diagonal
+    "cluster_corr": 0.70,      # coins correlated above this count as one cluster
+    "es99_limit_pct": 3.0,     # daily ES99 limit, % of capital
+    "stress_limit_pct": 10.0,  # worst scenario loss limit, % of capital
+    "min_effective_n": 4.0,
+    "max_cluster_frac": 0.5,   # largest correlated cluster, share of deployed capital
+}
+STRESS = {
+    "crash": -0.30, "squeeze": 0.40,          # instantaneous price shocks
+    "basis_crash": -0.01, "basis_squeeze": 0.02,  # perp premium change in each shock
+    "liq_penalty": 0.015,                     # loss on a liquidated perp leg, fraction of its notional
+    "flip_rate": -0.0003, "flip_periods": 21,  # funding flips negative for 7 days
+}
+ALLOC_METHODS = ("equal", "inv_vol", "risk_parity", "kelly_carry")
+
+RISK_TOPICS = ("es", "stress", "conc")
+RISK_TOPIC_TOOL = {"es": "risk_es", "stress": "risk_stress", "conc": "risk_conc"}
+RISK_TOPIC_METRICS = {
+    "es": ("vol_ann_pct", "es95_daily_pct", "es99_daily_pct"),
+    "stress": ("crash_loss_pct", "squeeze_loss_pct", "squeeze_reversal_loss_pct", "flip_loss_pct", "worst_loss_pct",
+               "liquidated_legs"),
+    "conc": ("deployed_pct", "max_weight_pct", "effective_n", "max_cluster_pct"),
+}
+RISK_LABELS = {"es": ("within", "breach"), "stress": ("within", "breach"),
+               "conc": ("diversified", "concentrated", "empty")}
+
+
+def label_es(m):
+    return "within" if m["es99_daily_pct"] <= ALLOC["es99_limit_pct"] else "breach"
+
+
+def label_stress(m):
+    return "within" if m["worst_loss_pct"] <= ALLOC["stress_limit_pct"] else "breach"
+
+
+def label_conc(m):
+    if m["deployed_pct"] == 0:
+        return "empty"
+    ok = m["effective_n"] >= ALLOC["min_effective_n"] and m["max_cluster_pct"] <= ALLOC["max_cluster_frac"] * 100
+    return "diversified" if ok else "concentrated"
+
+
+RISK_LABELERS = {"es": label_es, "stress": label_stress, "conc": label_conc}
+_RULES_TEXT.update({
+    "es": f"'within' if es99_daily_pct<={ALLOC['es99_limit_pct']}, else 'breach'.",
+    "stress": f"'within' if worst_loss_pct<={ALLOC['stress_limit_pct']}, else 'breach'.",
+    "conc": f"'empty' if deployed_pct==0; 'diversified' if effective_n>={ALLOC['min_effective_n']} and "
+            f"max_cluster_pct<={ALLOC['max_cluster_frac'] * 100}; else 'concentrated'.",
+})
+
+# Combined maps for code that handles both market and risk topics (mock LLM, agents).
+ALL_TOPIC_TOOL = {**TOPIC_TOOL, **RISK_TOPIC_TOOL}
+ALL_TOPIC_METRICS = {**TOPIC_METRICS, **RISK_TOPIC_METRICS}
+ALL_LABELS = {**LABELS, **RISK_LABELS}
+ALL_LABELERS = {**LABELERS, **RISK_LABELERS}

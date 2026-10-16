@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 
 from .llm import ReplayLLM
-from .runtime import get_brief, submit_run
+from .runtime import get_allocation, get_brief, submit_run
 from .store import Store
 from .worker import Worker
 
@@ -38,16 +38,17 @@ def replay_run(src_db: str, run_id: str, snapshot_path: str, universe: dict, wor
             os.remove(db + suffix)
     dst = Store(db)
     rid = f"replay-{run_id}"
-    submit_run(dst, rid, meta["symbols"], meta["topics"])
+    submit_run(dst, rid, meta["symbols"], meta["topics"], allocate=meta.get("allocate", True))
     Worker(db, "replayer", rid, snapshot_path, universe, llm_factory=lambda: ReplayLLM(rec), lease_s=60).run()
     a, b = get_brief(src, run_id), get_brief(dst, rid)
-    src_res = {t["idem_key"]: t["result"] for t in src.tasks(run_id, "research") if t["status"] == "done"}
-    dst_res = {t["idem_key"]: t["result"] for t in dst.tasks(rid, "research") if t["status"] == "done"}
+    src_res = {t["idem_key"]: t["result"] for r in ("research", "riskres") for t in src.tasks(run_id, r) if t["status"] == "done"}
+    dst_res = {t["idem_key"]: t["result"] for r in ("research", "riskres") for t in dst.tasks(rid, r) if t["status"] == "done"}
     return {
         "recorded_calls": len(rec),
         "original_digest": a["digest"] if a else None,
         "replay_digest": b["digest"] if b else None,
         "match": bool(a and b and a["digest"] == b["digest"]),
+        "allocation_match": (get_allocation(src, run_id) or {}).get("digest") == (get_allocation(dst, rid) or {}).get("digest"),
         "research_results_equal": all(
             (dst_res.get(k) or {}).get("findings") == v.get("findings") for k, v in src_res.items() if "findings" in v),
     }

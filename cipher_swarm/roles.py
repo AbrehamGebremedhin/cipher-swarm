@@ -88,6 +88,9 @@ def plan(claim: Claim, ctx: Ctx) -> Outcome:
     cells = [[s, t] for s in symbols for t in topics]
     children.append({"idem_key": "synth", "role": "synth", "payload": {"cells": cells}, "deps": vkeys,
                      "dep_policy": "all_terminal", "priority": 2})
+    if claim.payload.get("allocate", True):
+        from .alloc_roles import plan_children
+        children += plan_children()
     return Outcome({"cells": len(cells)}, children)
 
 
@@ -221,6 +224,8 @@ def synth(claim: Claim, ctx: Ctx) -> Outcome:
 
 
 HANDLERS = {"plan": plan, "research": research, "verify": verify, "synth": synth}
+from .alloc_roles import HANDLERS as _ALLOC_HANDLERS  # noqa: E402  (allocation agents, same swarm)
+HANDLERS.update(_ALLOC_HANDLERS)
 
 
 def handle(claim: Claim, ctx: Ctx) -> Outcome:

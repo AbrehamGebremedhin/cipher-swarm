@@ -21,7 +21,10 @@ from collections import Counter
 from .brief import accept_brief, BriefRejected
 from .roles import reference_brief, rkey, vkey
 from .rules import LABELERS, TOPIC_METRICS, TOPIC_TOOL, TOPICS
-from .runtime import get_brief, submit_run
+from .runtime import get_allocation, get_brief, submit_run
+from . import allocation as al
+from .alloc_roles import reference_report, rrkey, rvkey
+from .rules import ALLOC_METHODS, RISK_LABELERS, RISK_TOPIC_METRICS, RISK_TOPIC_TOOL, RISK_TOPICS
 from .snapshot import DEFAULT_UNIVERSE, Snapshot, build_snapshot, trading_symbols
 from .store import Store
 from .supervisor import run_swarm
@@ -80,7 +83,44 @@ def analyze(store: Store, run_id: str, snap, universe, symbols, topics, ref: dic
                 elif v and v["status"] == "done" and not v_ok:
                     false_refute += 1
 
-    leaked = 0
+    # risk agents: same scoring, ground truth recomputed from each proposal
+    r_wrong = r_caught = r_missed = 0
+    props = {m: by_key[f"allocate:{m}"]["result"]["proposal"] for m in ALLOC_METHODS
+             if by_key.get(f"allocate:{m}", {}).get("status") == "done"}
+    for m, prop in props.items():
+        for t in RISK_TOPICS:
+            truth = al.RISK_FUNCS[t](prop, snap)
+            sid = f"{RISK_TOPIC_TOOL[t]}:{m}@{snap.id}"
+            honest = sorted([(m, t, x, truth[x], RISK_LABELERS[t](truth), (sid,)) for x in RISK_TOPIC_METRICS[t]], key=str)
+            for stage in (1, 2):
+                r = by_key.get(rrkey(m, t, stage))
+                if not r or r["status"] != "done" or "findings" not in (r["result"] or {}):
+                    continue
+                got = sorted([(f.get("subject"), f.get("topic"), f.get("metric"), f.get("value"), f.get("label"),
+                               tuple(f.get("evidence") or [])) for f in r["result"]["findings"]], key=str)
+                if got != honest:
+                    r_wrong += 1
+                    v = by_key.get(rvkey(m, t, stage))
+                    if v and v["status"] == "done" and (v["result"] or {}).get("ok"):
+                        r_missed += 1
+                    else:
+                        r_caught += 1
+    report = get_allocation(store, run_id)
+    alloc_leaked = 0
+    if report and brief:
+        ref_rep = reference_report(brief, universe, snap)
+        for m, p in report["proposals"].items():
+            for t, cell in p["risk"].items():
+                if cell != ref_rep["proposals"][m]["risk"][t]:
+                    alloc_leaked += 1
+            if {k: v for k, v in p.items() if k not in ("risk", "unverified", "passes_limits")} != \
+                    {k: v for k, v in ref_rep["proposals"][m].items() if k not in ("risk", "unverified", "passes_limits")}:
+                alloc_leaked += 1
+    wrong += r_wrong
+    caught += r_caught
+    missed += r_missed
+
+    leaked = alloc_leaked
     if brief:
         for s, ts in brief["symbols"].items():
             for t, cell in ts.items():
@@ -108,6 +148,9 @@ def analyze(store: Store, run_id: str, snap, universe, symbols, topics, ref: dic
         "wrong_research": wrong, "caught": caught, "missed": missed, "false_refutes": false_refute,
         "leaked_cells": leaked, "research_lost": lost, "gate_ok": gate_ok,
         "digest_matches_reference": bool(brief and brief["digest"] == ref["digest"]),
+        "risk_wrong": r_wrong, "risk_caught": r_caught,
+        "alloc_report": bool(report), "alloc_passing": [m for m in (report or {}).get("proposals", {})
+                                                       if report["proposals"][m]["passes_limits"]],
     }
 
 

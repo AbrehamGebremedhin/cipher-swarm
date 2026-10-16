@@ -9,18 +9,24 @@ This is a learning project: the point is the coordination substrate and verifiab
 ```bash
 python -m cipher_swarm snapshot --out snap.db                       # synthetic data
 python -m cipher_swarm snapshot --out snap.db --source live         # Binance + Hyperliquid public APIs (untested, see below)
-python -m cipher_swarm run --db swarm.db --snapshot snap.db --workers 4 --out brief.json
+python -m cipher_swarm run --db swarm.db --snapshot snap.db --workers 4 --out brief.json --alloc-out allocation.json
 python -m cipher_swarm gate --brief brief.json                      # what the risk kernel runs before trusting a brief
 python -m cipher_swarm replay --db swarm.db --run-id <id> --snapshot snap.db
 python -m cipher_swarm kill --db swarm.db --run-id <id>             # kill switch
 python -m cipher_swarm eval --workers 1,4 --profiles clean,faulty
-python -W ignore -m unittest discover -s tests                      # 101 tests, ~35s
+python -W ignore -m unittest discover -s tests                      # 127 tests, ~75s
 ```
 
 ## How it works
 
 ```
 plan -> [ research a1 -> verify a1 -> research a2 -> verify a2 ] x (symbol, topic) -> synth -> brief
+```
+
+After `synth`, the same swarm runs the allocation track (switch it off with `--no-allocate`):
+
+```
+synth -> allocate:<method> -> [ riskres a1 -> riskver a1 -> riskres a2 -> riskver a2 ] x (method, risk topic) -> alloc_report
 ```
 
 Stage 2 only does real work if stage 1 was refuted or lost; otherwise both stage-2 tasks finish without doing anything. `synth` runs once every verify task has finished, succeeded or not, and builds a brief from verified cells only. Missing cells are listed and the brief is marked `degraded`.
@@ -36,6 +42,7 @@ Stage 2 only does real work if stage 1 was refuted or lost; otherwise both stage
 | Deterministic replay from the trace | `replay.py` | Debugging and auditing agent runs without network or model |
 | Supervisor with real SIGKILL chaos | `supervisor.py` | Crash recovery is only believable if processes actually die |
 | Live exporter | `live.py` | Turning public APIs into a frozen, auditable snapshot |
+| Allocation and risk agents | `allocation.py`, `alloc_roles.py` | Sizing as research: deterministic proposals, verified risk claims, a separate research-only output |
 
 ## Research topics (tools)
 
@@ -60,19 +67,52 @@ Design choices worth knowing:
 - `volfc` compares close-based forecasts with close-based realized volatility, so the label isn't driven by estimator differences.
 - A tool that has no data, such as a coin not listed on Hyperliquid, fails without retrying. The cell is reported missing, not wrong.
 
-## Eval (24 symbols x 9 topics = 216 cells, 870 tasks, mock model at 0.1 s latency)
+## Allocation and risk research (research only)
+
+Separate agents and tools in the same swarm and task store. Their output is a **separate file** (`allocation.json`, `authority: "research_only"`) that the risk kernel's gate rejects by schema. It exists to be compared against the kernel's own sizing in paper trading, not to be executed.
+
+| Agent | LLM? | Does |
+|---|---|---|
+| `allocate:<method>` | no | Builds a sizing proposal from **verified brief cells only**, plus the snapshot |
+| `riskres:<method>:<topic>` | yes | Risk analyst. It can only call one method-scoped risk tool and report findings |
+| `riskver` | no | Recomputes every risk claim; only recomputed numbers survive |
+| `alloc_report` | no | Report with the proposals, verified risk cells, a pass/fail against limits, and a ranking |
+
+**Eligibility** (missing cells mean the coin isn't eligible):
+- **Carry (Sleeve A):** carry `harvest`/`marginal` with net APR > 0, liquidation risk not `unsafe`, and open interest not `unreliable`.
+- **Trend (Sleeve B):** trend up or down, regime not `mean_reverting`, and open interest not `unreliable`.
+- A coin can sit in only one sleeve, so there are no opposing positions (one of Cipher-1's failures).
+
+**Methods:**
+- `equal`: baseline.
+- `inv_vol`: weights inversely proportional to each position's P&L volatility.
+- `risk_parity`: equal risk contribution over a covariance matrix shrunk 30% toward its diagonal.
+- `kelly_carry`: ¼ × mean ÷ variance for carry. Kelly needs an expected return, and the trend sleeve has no verified one, so that sleeve falls back to inverse volatility.
+
+Every method respects the 70/30 sleeve budgets and a 15% per-coin cap. Capped excess stays in cash and is never redistributed, and weights round down. So caps and rounding can only reduce deployment.
+
+**Risk topics:**
+- `es`: portfolio volatility and historical Expected Shortfall at 95% and 99% from 59 days of P&L.
+- `stress`: crash −30%, squeeze +40%, squeeze-then-reversal, and a 7-day funding flip.
+- `conc`: deployed share, maximum weight, effective number of positions, and the largest correlated cluster.
+
+The position model is stylized and documented in `allocation.py`. A carry leg is hedged until its isolated short perp is liquidated. After that, the perp's margin is gone and the spot leg is unhedged.
+
+**First finding (synthetic data, but it comes from leverage, not the data):** with the placeholder 3x short perp, a +40% squeeze liquidates every carry leg. If the price then reverts, the lost margin costs 12–16% of capital, breaching the 10% stress limit under **every** method. At 2x or 1.5x nothing is liquidated and the worst scenario loss is under 1%. Leverage on the short leg matters far more than the choice of sizing method.
+
+## Eval (24 symbols x 9 topics = 216 cells, plus 4 methods x 3 risk topics; 919 tasks; mock model at 0.1 s latency)
 
 | config | wall s | dead | retries | SIGKILLs | coverage | wrong results | caught | missed | leaked |
 |---|---|---|---|---|---|---|---|---|---|
-| clean, 1 worker | 48.4 | 12 | 0 | 0 | 210/216 | 0 | 0 | 0 | 0 |
-| clean, 4 workers | 12.4 | 12 | 0 | 0 | 210/216 | 0 | 0 | 0 | 0 |
-| faulty, 1 worker | 75.0 | 15 | 57 | 26 | 206/216 | 36 | 36 | 0 | 0 |
-| faulty, 4 workers | 18.4 | 13 | 41 | 9 | 207/216 | 34 | 34 | 0 | 0 |
+| clean, 1 worker | 51.7 | 12 | 0 | 0 | 210/216 | 0 | 0 | 0 | 0 |
+| clean, 4 workers | 13.4 | 12 | 0 | 0 | 210/216 | 0 | 0 | 0 | 0 |
+| faulty, 1 worker | 76.2 | 14 | 58 | 26 | 207/216 | 33 | 33 | 0 | 0 |
+| faulty, 4 workers | 20.8 | 13 | 45 | 10 | 206/216 | 37 | 37 | 0 | 0 |
 
-- The 6 cells missing in clean runs are the tier-4 coins' `xvenue` cells (not listed on Hyperliquid in the synthetic data). The 12 dead tasks are those cells' research attempts (two stages each), failing once without retries, as designed.
+- "Wrong results" covers market and risk agents together (1 risk claim per faulty run). "Leaked" counts brief cells plus allocation weights and risk cells that differ from an independent recomputation.
+- The 6 cells missing in clean runs are the tier-4 coins' `xvenue` cells (not listed on Hyperliquid in the synthetic data). The 12 dead tasks are those cells' research attempts, which fail once without retries, as designed.
 - Faulty runs inject 15% hallucination, 10% malformed output, 5% tool loops per attempt, plus SIGKILLs of random workers about every 3 s.
-- No wrong value reached a brief and there were no duplicate completions.
-- Speedup is 3.9x clean. The 4.1x under faults is partly noise: the 1-worker run happened to take more kills (26 vs 9).
+- Speedup with 4 workers: 3.9x clean, 3.7x under faults.
 
 ## What these numbers do and do not show
 
@@ -93,4 +133,6 @@ The parse and join layer is tested against API-shaped fixtures (`tests/test_live
 - The universe and thresholds are placeholders.
 - SQLite means a single host. For several hosts, swap `store.py` for Postgres (`SELECT ... FOR UPDATE SKIP LOCKED`).
 - No sceptic role yet (walk-forward, Deflated Sharpe Ratio, Probability of Backtest Overfitting), and no event flags from announcements or token unlocks (these need a quote-checking verifier).
+- No paper-trading harness yet to compare allocation proposals against the kernel's own sizing over time. That's the step that would show whether any of this is worth more than the kernel's defaults.
+- Stress scenarios are a fixed set of shocks; there is no path simulation, no margin top-ups and no cross-venue failure modelling.
 - No UI. The `events` table is the feed for one: every claim, retry, tool call, LLM call, kill and completion is a timestamped row with worker and task id.

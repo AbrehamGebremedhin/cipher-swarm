@@ -11,7 +11,7 @@ from . import eval as eval_mod
 from .brief import BriefRejected, accept_brief, write_brief
 from .replay import replay_run
 from .rules import TOPICS
-from .runtime import get_brief, get_refuted, submit_run
+from .runtime import get_allocation, get_brief, get_refuted, submit_run
 from .snapshot import Snapshot, build_snapshot, load_universe, trading_symbols
 from .store import Store
 from .supervisor import run_swarm
@@ -35,6 +35,8 @@ def main(argv=None) -> int:
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--symbols", default="all", help="comma list or 'all'")
     p.add_argument("--out", required=True, help="where to write brief.json")
+    p.add_argument("--alloc-out", default=None, help="where to write the research-only allocation report")
+    p.add_argument("--no-allocate", action="store_true", help="skip the allocation and risk agents")
     p.add_argument("--token-cap", type=int, default=2_000_000)
 
     p = sub.add_parser("status")
@@ -77,7 +79,7 @@ def main(argv=None) -> int:
         syms = trading_symbols(uni) if a.symbols == "all" else a.symbols.split(",")
         store = Store(a.db)
         rid = a.run_id or f"run-{int(time.time())}"
-        submit_run(store, rid, syms, TOPICS, token_cap=a.token_cap)
+        submit_run(store, rid, syms, TOPICS, token_cap=a.token_cap, allocate=not a.no_allocate)
         stats = run_swarm(a.db, rid, a.workers, a.snapshot, a.universe, timeout_s=3600)
         brief = get_brief(store, rid)
         print(json.dumps({"run": rid, **stats, "state": store.run_state(rid)}, indent=2))
@@ -86,6 +88,10 @@ def main(argv=None) -> int:
             return 2
         write_brief(brief, a.out)
         print(f"brief -> {a.out}  coverage={brief['coverage']['verified_cells']}/{brief['coverage']['expected_cells']}")
+        rep = get_allocation(store, rid)
+        if rep and a.alloc_out:
+            write_brief(rep, a.alloc_out)  # same atomic writer; the kernel gate rejects this file by schema
+            print(f"allocation report (research only) -> {a.alloc_out}  ranking={rep['ranking']}")
     elif a.cmd == "status":
         print(json.dumps(Store(a.db).run_state(a.run_id), indent=2))
     elif a.cmd == "kill":

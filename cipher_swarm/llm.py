@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from .guards import BudgetExceeded, Cancelled, Killed, TaskBudget, Unrecoverable
-from .rules import LABELERS, LABELS, TOPIC_METRICS, TOPIC_TOOL
+from .rules import ALL_LABELERS, ALL_LABELS, ALL_TOPIC_METRICS, ALL_TOPIC_TOOL
 from .store import Claim, Store
 
 
@@ -60,17 +60,21 @@ class MockLLM:
         if self.latency_s:
             time.sleep(self.latency_s)
         task = json.loads(messages[1]["content"])
-        symbol, topic = task["symbol"], task["topic"]
+        topic = task["topic"]
+        if task.get("task") == "risk":
+            skey, subject, args, decoy = "subject", task["subject"], task["args"], "decoy_method"
+        else:
+            skey, subject, args, decoy = "symbol", task["symbol"], {"symbol": task["symbol"]}, self.decoy
         rng = random.Random(f"{self.seed}:{meta['idem_key']}:{meta['attempt']}")
         loop = rng.random() < self.p["loop"]
         malformed = rng.random() < self.p["malformed"]
         halluc = rng.random() < self.p["hallucinate"]
         mode = rng.choice(["bad_value", "bad_label", "fake_evidence", "wrong_symbol"])
-        tool = TOPIC_TOOL[topic]
+        tool = ALL_TOPIC_TOOL[topic]
         tool_msgs = [m for m in messages if m["role"] == "tool"]
 
         if loop or not tool_msgs:
-            out = LLMResponse(None, [ToolCall(f"c{len(tool_msgs)}", tool, {"symbol": symbol})])
+            out = LLMResponse(None, [ToolCall(f"c{len(tool_msgs)}", tool, args)])
             out.tokens = _est_tokens(messages, out.to_dict())
             return out
 
@@ -81,20 +85,20 @@ class MockLLM:
             out = LLMResponse("Here are my findings: funding looks fine, trend unclear.", [])
         else:
             data, sid = res["data"], res["source_id"]
-            label = LABELERS[topic](data)
-            findings = [{"symbol": symbol, "topic": topic, "metric": m, "value": data[m], "label": label,
-                         "evidence": [sid], "claim": f"{symbol} {topic}: {m}={data[m]} -> {label}"}
-                        for m in TOPIC_METRICS[topic]]
+            label = ALL_LABELERS[topic](data)
+            findings = [{skey: subject, "topic": topic, "metric": m, "value": data[m], "label": label,
+                         "evidence": [sid], "claim": f"{subject} {topic}: {m}={data[m]} -> {label}"}
+                        for m in ALL_TOPIC_METRICS[topic]]
             if halluc:
                 f = findings[0]
                 if mode == "bad_value":
                     f["value"] = round(f["value"] * 1.35 + 0.01, 6)
                 elif mode == "bad_label":
-                    f["label"] = next(l for l in LABELS[topic] if l != label)
+                    f["label"] = next(l for l in ALL_LABELS[topic] if l != label)
                 elif mode == "fake_evidence":
-                    f["evidence"] = [f"{tool}:{symbol}@deadbeef0000"]
+                    f["evidence"] = [f"{tool}:{subject}@deadbeef0000"]
                 else:
-                    f["symbol"] = self.decoy
+                    f[skey] = decoy
             out = LLMResponse(json.dumps({"findings": findings}), [])
         out.tokens = _est_tokens(messages, out.to_dict())
         return out
