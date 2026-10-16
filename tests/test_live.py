@@ -55,9 +55,10 @@ class FakeAPI:
         if u.path == "/fapi/v1/premiumIndexKlines":
             return [[b[0], "0.0001", "0.0002", "0", "0.00015", "0", b[6], "0", 0, "0", "0", "0"] for b in self._bars(sym)]
         if u.path == "/fapi/v1/fundingRate":
-            first = (int(qs["startTime"]) // (8 * HOUR) + 1) * 8 * HOUR
-            return [{"symbol": sym, "fundingTime": t + 3, "fundingRate": "0.00010000", "markPrice": "1"}
-                    for t in range(first, NOW, 8 * HOUR)][:1000]
+            iv = 1 if sym == "ETHUSDT" else 8  # Binance sets the interval per symbol
+            first = (int(qs["startTime"]) // (iv * HOUR) + 1) * iv * HOUR
+            return [{"symbol": sym, "fundingTime": t + 3, "fundingRate": f"{0.0001 * iv / 8:.10f}", "markPrice": "1"}
+                    for t in range(first, NOW, iv * HOUR)][:1000]
         if u.path == "/futures/data/openInterestHist":
             bars = self._bars(sym)[-501:-1]
             lvl, out = 1e6, []
@@ -107,6 +108,10 @@ class TestExport(unittest.TestCase):
                             compute_cell(snap, trading, t, s)
                 carry = compute_cell(snap, trading, "carry", "BTCUSDT")
                 self.assertAlmostEqual(carry["funding_apr_pct"], 10.95, places=4)
+                self.assertGreater(len(snap.funding("ETHUSDT", 5000)), 1000)  # funding pagination worked
+                eth = compute_cell(snap, trading, "funding", "ETHUSDT")
+                self.assertEqual(eth["interval_h"], 1.0)
+                self.assertAlmostEqual(eth["annualized_pct"], 10.95, places=4)  # 1h interval annualized correctly
                 self.assertAlmostEqual(compute_cell(snap, trading, "xvenue", "BTCUSDT")["spread_apr_pct"], 0.0, places=4)
                 self.assertEqual(compute_cell(snap, trading, "oi_check", "BTCUSDT")["violation_frac"], 0.0)
             finally:

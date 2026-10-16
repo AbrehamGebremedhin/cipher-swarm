@@ -43,6 +43,9 @@ def main(argv=None) -> int:
     p.add_argument("--no-ledger", action="store_true", help="skip anchoring and the challenge/defense round")
     p.add_argument("--defense-out", default=None, help="where to write the research-only defense report")
     p.add_argument("--token-cap", type=int, default=2_000_000)
+    p.add_argument("--topics", default="all", help="comma list of research topics or 'all'")
+    p.add_argument("--llm", choices=["mock", "deepseek"], default=None,
+                   help="model behind the agents (default: SWARM_LLM env, else mock)")
 
     p = sub.add_parser("verify-ledger", help="audit a run: hash chain, every anchor, and the ledger itself")
     p.add_argument("--db", required=True)
@@ -78,10 +81,15 @@ def main(argv=None) -> int:
 
     sub.add_parser("eval", help="1 vs N workers, clean vs faulty (extra flags go to the eval harness)")
 
+    sub.add_parser("preflight", help="check keys, network and model names before a live test")
+
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == "eval":
         eval_mod.main(argv[1:])
         return 0
+    if argv and argv[0] == "preflight":
+        from .preflight import main as preflight_main
+        return preflight_main(argv[1:])
     a = ap.parse_args(argv)
     if a.cmd == "snapshot":
         if a.source == "live":
@@ -98,9 +106,15 @@ def main(argv=None) -> int:
         ledger_spec = None if a.no_ledger else (a.ledger or "local:" + os.path.join(os.path.dirname(os.path.abspath(a.db)), "ledger.db"))
         ledger_env = {k: os.environ[k] for k in ("HEDERA_OPERATOR_ID", "HEDERA_OPERATOR_KEY", "SWARM_LEDGER_TOPIC")
                       if k in os.environ}
-        submit_run(store, rid, syms, TOPICS, token_cap=a.token_cap, allocate=not a.no_allocate, ledger=bool(ledger_spec))
+        topics = list(TOPICS) if a.topics == "all" else a.topics.split(",")
+        bad = [t for t in topics if t not in TOPICS]
+        if bad:
+            print(f"unknown topics {bad}; choose from {list(TOPICS)}", file=sys.stderr)
+            return 2
+        submit_run(store, rid, syms, topics, token_cap=a.token_cap, allocate=not a.no_allocate, ledger=bool(ledger_spec))
         stats = run_swarm(a.db, rid, a.workers, a.snapshot, a.universe, timeout_s=3600,
-                          ledger_spec=ledger_spec, ledger_env=ledger_env)
+                          ledger_spec=ledger_spec, ledger_env=ledger_env,
+                          env_extra={"SWARM_LLM": a.llm} if a.llm else None)
         brief = get_brief(store, rid)
         print(json.dumps({"run": rid, **stats, "state": store.run_state(rid)}, indent=2))
         if brief is None:

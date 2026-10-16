@@ -147,10 +147,10 @@ class TestHederaAdapterOffline(unittest.TestCase):
         class FakeTx:
             def __init__(self, *a, **k): pass
             def set_topic_id(self, t): return self
-            def set_message(self, m): posted.append(m.encode()); return self
+            def set_message(self, m): posted.append(m if isinstance(m, bytes) else m.encode()); return self
             def freeze_with(self, c): return self
             def sign(self, k): return self
-            def execute(self, c): return type("R", (), {"topic_id": "0.0.777"})()
+            def execute(self, c): return type("R", (), {"topic_id": "0.0.777", "status": 22, "topic_sequence_number": len(posted)})()
 
         class FakeSDK:
             AccountId = type("A", (), {"from_string": staticmethod(lambda s: s)})
@@ -158,8 +158,11 @@ class TestHederaAdapterOffline(unittest.TestCase):
             TopicId = type("T", (), {"from_string": staticmethod(lambda s: s)})
             TopicMessageSubmitTransaction = FakeTx
             TopicCreateTransaction = FakeTx
+            ResponseCode = type("RC", (), {"SUCCESS": 22})
+            Network = staticmethod(lambda name: name)
 
             class Client:
+                def __init__(self, network=None): self.network = network
                 def set_operator(self, a, k): pass
 
         def fake_get(url):

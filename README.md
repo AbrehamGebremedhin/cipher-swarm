@@ -2,7 +2,9 @@
 
 An **advisory research swarm** for Cipher v2. Workers research market conditions in parallel. A deterministic verifier recomputes every claim. The output is a schema-locked, digest-signed *brief* that the risk kernel may read, validate and ignore. The swarm holds no credentials and has no way to express an order.
 
-This is a learning project: the point is the coordination substrate and verifiable tools, not alpha. Stdlib-only Python 3.11+, no dependencies.
+This is a learning project: the point is the coordination substrate and verifiable tools, not alpha. Stdlib-only Python 3.11+, no dependencies (`hiero_sdk_python` only for Hedera).
+
+**Status: ready for test.** See [TESTING.md](TESTING.md) for the staged first live run and [docs/REVIEW.md](docs/REVIEW.md) for the method and source audit.
 
 ## Quick start
 
@@ -18,7 +20,8 @@ python -m cipher_swarm gate --brief brief.json                      # what the r
 python -m cipher_swarm replay --db swarm.db --run-id <id> --snapshot snap.db
 python -m cipher_swarm kill --db swarm.db --run-id <id>             # kill switch
 python -m cipher_swarm eval --workers 1,4 --profiles clean,faulty
-python -W ignore -m unittest discover -s tests                      # 147 tests, ~3 min
+python -W ignore -m unittest discover -s tests                      # 158 tests, ~3 min
+python -m cipher_swarm preflight [--llm deepseek] [--ledger hedera:testnet]   # check keys, network, model names
 ```
 
 ## How it works
@@ -57,14 +60,14 @@ Nine topics. Each tool is a pure function of the snapshot, so the verifier can r
 | Topic | Sleeve | What it answers | Method | Labels |
 |---|---|---|---|---|
 | `funding` | A | Is funding high and consistent? | 7-day mean, share positive | candidate / neutral / avoid |
-| `carry` | A | Is the carry worth it after costs, and how long does it last? | `net APR = funding APR − round-trip cost amortized over hold`; `break-even = cost ÷ funding per period`; AR(1) half-life `−ln2 ÷ ln b`; mean premium | harvest / marginal / skip |
+| `carry` | A | Is the carry worth it after costs, and how long does it last? | `net APR = funding APR − round-trip cost amortized over hold`; break-even hours; AR(1) half-life `−ln2 ÷ ln b` in hours; mean premium. The funding interval is inferred per symbol (Binance uses 8h, 4h or 1h) | harvest / marginal / skip |
 | `xvenue` | A | Is Hyperliquid paying more or less than Binance? | Both annualized from their own intervals (1h vs 8h) | hl_richer / binance_richer / aligned |
-| `liq` | A risk | Chance the short leg hits its liquidation price | `P ≈ 2·(1 − Φ(ln(1+d) ÷ σ√T))`, σ = the larger of Yang–Zhang and close-to-close | safe / caution / unsafe |
+| `liq` | A risk | Chance the short leg hits its liquidation price | `P ≈ 2·(1 − Φ(ln(1+d) ÷ σ√T))` plus a Student-t(3) version for fat tails; the label uses the larger; σ = the larger of Yang–Zhang and close-to-close | safe / caution / unsafe |
 | `oi_check` | both | Can this exchange's open interest be trusted? | \|ΔOI\| must not exceed traded volume in the same hour | clean / suspect / unreliable |
 | `trend` | B | Is there a move? | 7-day return z-score | trend_up / trend_down / range |
 | `vol` | B | Is volatility expanding? | 24h ÷ 7d realized | expanding / contracting / stable |
 | `volfc` | B | Where is volatility heading in the next 24h? | GARCH(1,1) (variance targeting, grid MLE) and intraday HAR, vs close-to-close realized; Yang–Zhang reported alongside | rising / falling / flat |
-| `regime` | B | Trending, mean-reverting or a random walk? | Lo–MacKinlay variance ratio (q=24) z-stat, R/S Hurst | trending / mean_reverting / random_walk |
+| `regime` | B | Trending, mean-reverting or a random walk? | Lo–MacKinlay variance ratio (q=24) with the heteroskedasticity-robust z*, R/S Hurst | trending / mean_reverting / random_walk |
 
 All thresholds, the cost model (30 bps round trip, 14-day hold) and the short-leg settings (3x, 0.5% maintenance) are **placeholders** in `rules.py`. Set them from your real fee tier and leverage policy.
 
@@ -177,7 +180,7 @@ The parse and join layer is tested against API-shaped fixtures (`tests/test_live
 
 ## Not done
 
-- `DeepSeekLLM` is written but never run (no network in the build sandbox).
+- `DeepSeekLLM` is written but never run (no network in the build sandbox). Default model `deepseek-flash` (override with `SWARM_DEEPSEEK_MODEL`); `preflight --llm deepseek` checks it exists for your key.
 - The universe and thresholds are placeholders.
 - SQLite means a single host. For several hosts, swap `store.py` for Postgres (`SELECT ... FOR UPDATE SKIP LOCKED`).
 - No sceptic role yet (walk-forward, Deflated Sharpe Ratio, Probability of Backtest Overfitting), and no event flags from announcements or token unlocks (these need a quote-checking verifier).

@@ -188,6 +188,61 @@ class TestRegime(unittest.TestCase):
         self.assertAlmostEqual(h_rw, 0.55, delta=0.1)  # R/S is biased up in small samples
 
 
+class TestAuditFixes(unittest.TestCase):
+    def test_robust_variance_ratio_holds_size_under_volatility_clustering(self):
+        """GARCH returns have no autocorrelation, so a 5% test should reject about 5% of the time.
+        The homoskedastic z over-rejects; the robust z* stays near nominal."""
+        rng = random.Random(42)
+        rej_h = rej_r = 0
+        n = 150
+        for _ in range(n):
+            a, b, var = 0.15, 0.82, 1e-4
+            omega, h, r = var * (1 - a - b), var, []
+            for _ in range(720):
+                x = rng.gauss(0, math.sqrt(h))
+                r.append(x)
+                h = omega + a * x * x + b * h
+            _, zh = q.variance_ratio(r, 24, robust=False)
+            _, zr = q.variance_ratio(r, 24, robust=True)
+            rej_h += abs(zh) > 1.96
+            rej_r += abs(zr) > 1.96
+        self.assertGreater(rej_h, rej_r)
+        self.assertLess(rej_r / n, 0.10)
+
+    def test_robust_z_matches_homoskedastic_on_iid_data(self):
+        rng = random.Random(3)
+        r = [rng.gauss(0, 1) for _ in range(5000)]
+        _, zh = q.variance_ratio(r, 24, robust=False)
+        _, zr = q.variance_ratio(r, 24, robust=True)
+        self.assertAlmostEqual(zh, zr, delta=0.25)
+
+    def test_t3_cdf(self):
+        self.assertAlmostEqual(q.t3_cdf(0), 0.5)
+        self.assertAlmostEqual(q.t3_cdf(1.5) + q.t3_cdf(-1.5), 1.0)
+        # numerical integral of the t3 density
+        pdf = lambda t: 6 * math.sqrt(3) / (math.pi * (3 + t * t) ** 2)
+        x, steps = 2.0, 20000
+        integ = sum(pdf(-60 + (i + 0.5) * (x + 60) / steps) for i in range(steps)) * (x + 60) / steps
+        self.assertAlmostEqual(q.t3_cdf(x), integ, places=3)
+
+    def test_fat_tailed_touch_is_more_pessimistic_in_the_tail(self):
+        for d in (0.2, 0.33, 0.5):
+            self.assertGreater(q.touch_probability_fat(d, 0.006, 168), q.touch_probability(d, 0.006, 168))
+
+    def test_liq_label_uses_the_worse_of_normal_and_fat(self):
+        from cipher_swarm.rules import label_liq
+        # moderate z: normal is higher; far tail: fat is higher. Either way the label follows the max.
+        self.assertEqual(label_liq({"touch_prob_168h": 0.2, "touch_prob_168h_fat": 0.001}), "unsafe")
+        self.assertEqual(label_liq({"touch_prob_168h": 0.0, "touch_prob_168h_fat": 0.03}), "caution")
+        z_mid = 1.5
+        self.assertGreater(2 * (1 - q.norm_cdf(z_mid)), 2 * (1 - q.t3_cdf(z_mid * math.sqrt(3))))
+
+    def test_infer_interval(self):
+        self.assertEqual(q.infer_interval_h([0, 28800, 57600, 86400]), 8.0)
+        self.assertEqual(q.infer_interval_h([0, 3600, 7200, 10800, 14400]), 1.0)
+        self.assertEqual(q.infer_interval_h([0, 14400, 28800, 30000, 43200]), 4.0)  # one odd gap ignored
+
+
 class TestIntegrity(unittest.TestCase):
     def test_clean_series_passes(self):
         oi, vol = [100, 105, 103, 110], [0, 6, 2, 7]

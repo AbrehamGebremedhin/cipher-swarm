@@ -65,7 +65,7 @@ def notional_per_capital() -> float:
 
 def carry_daily_pnl(snap: Snapshot, sym: str, days: int = DAYS) -> list[float]:
     """Per unit notional: funding received that day minus the day's change in perp premium."""
-    fund = {ts: r for ts, r in snap.funding(sym, days * 3 + 3)}
+    fund = {ts: r for ts, r in snap.funding(sym, days * 24 + 24)}  # enough rows even for 1h-interval symbols
     prem = snap.premium(sym, days * 24 + 1)
     if len(prem) < days * 24 + 1:
         raise AllocationError(f"{sym}: insufficient premium history")

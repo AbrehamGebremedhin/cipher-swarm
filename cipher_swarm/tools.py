@@ -19,7 +19,6 @@ from . import quant as q
 from .rules import COSTS, INTERVAL_H, LIQ, TOPIC_TOOL
 from .snapshot import Snapshot
 
-ANN_FUNDING = 3 * 365  # 8h funding periods per year
 HOURS_PER_YEAR = 24 * 365
 
 
@@ -31,14 +30,27 @@ def _logrets(closes: list[float]) -> list[float]:
     return [math.log(b / a) for a, b in zip(closes, closes[1:])]
 
 
-def funding_stats(snap: Snapshot, symbol: str, periods: int = 21) -> dict:
-    rates = [r[1] for r in snap.funding(symbol, periods)]
-    if len(rates) < periods // 2:
+def _funding_window(snap: Snapshot, symbol: str, hours: float, history_h: float = 0) -> tuple:
+    """Rates in the last `hours` (and optionally a longer history), with the symbol's own interval."""
+    rows = snap.funding(symbol, int(max(hours, history_h)) + 2)  # interval >= 1h, so this always covers it
+    if len(rows) < 3:
+        raise ToolError("insufficient funding data")
+    interval = q.infer_interval_h([t for t, _ in rows])
+    last = rows[-1][0]
+    recent = [r for t, r in rows if t > last - hours * 3600]
+    history = [r for t, r in rows if t > last - history_h * 3600] if history_h else recent
+    return recent, history, interval
+
+
+def funding_stats(snap: Snapshot, symbol: str, hours: int = 168) -> dict:
+    rates, _, interval = _funding_window(snap, symbol, hours)
+    if len(rates) < max(3, hours / interval / 2):
         raise ToolError("insufficient funding data")
     mean = sum(rates) / len(rates)
     return {
         "periods": len(rates),
-        "annualized_pct": round(mean * ANN_FUNDING * 100, 6),
+        "interval_h": interval,
+        "annualized_pct": round(q.annualize_funding_pct(mean, interval), 6),
         "positive_frac": round(sum(1 for x in rates if x > 0) / len(rates), 6),
     }
 
@@ -83,23 +95,24 @@ def _closes(snap: Snapshot, symbol: str, n: int, need: int) -> list[float]:
     return closes
 
 
-def carry_stats(snap: Snapshot, symbol: str, window: int = 21, hold_days: float = COSTS["hold_days"]) -> dict:
-    """Sleeve A: is the funding carry worth it after costs, and how long does it tend to last?"""
-    rates = [r[1] for r in snap.funding(symbol, 180)]
-    if len(rates) < 60:
+def carry_stats(snap: Snapshot, symbol: str, hours: int = 168, hold_days: float = COSTS["hold_days"]) -> dict:
+    """Sleeve A: is the funding carry worth it after costs, and how long does it tend to last?
+    Uses the symbol's own funding interval (Binance runs 8h, 4h or 1h depending on the symbol)."""
+    recent, history, interval = _funding_window(snap, symbol, hours, history_h=1440)
+    if len(history) < 20 or len(recent) < 3:
         raise ToolError("insufficient funding data")
-    recent = rates[-window:]  # default 7 days of 8h periods
     mean = sum(recent) / len(recent)
-    fund_apr = q.annualize_funding_pct(mean, INTERVAL_H["binance"])
+    fund_apr = q.annualize_funding_pct(mean, interval)
     prem = [r[1] for r in snap.premium(symbol, 24)]
     if len(prem) < 12:
         raise ToolError("insufficient premium data")
-    hl = q.half_life_periods(rates)
+    hl = q.half_life_periods(history)
+    be = q.breakeven_periods(COSTS["round_trip_bps"], mean)
     return {
         "net_apr_pct": _r(fund_apr - q.amortized_cost_apr_pct(COSTS["round_trip_bps"], hold_days)),
         "funding_apr_pct": _r(fund_apr),
-        "breakeven_periods": _r(q.breakeven_periods(COSTS["round_trip_bps"], mean)),
-        "half_life_h": _r(min(q.CAP * 8, hl * INTERVAL_H["binance"])),
+        "breakeven_h": _r(min(q.CAP, be * interval)),
+        "half_life_h": _r(min(q.CAP, hl * interval)),
         "basis_pct": _r(sum(prem) / len(prem) * 100),
     }
 
@@ -109,11 +122,11 @@ def xvenue_stats(snap: Snapshot, symbol: str, hours: int = 168) -> dict:
     hl = [r[1] for r in snap.funding_hl(symbol, hours)]
     if len(hl) < max(24, int(hours * 0.6)):
         raise ToolError("no Hyperliquid funding for this symbol (not listed or no data)")
-    bn = [r[1] for r in snap.funding(symbol, max(3, hours // 8))]
+    bn, _, bn_interval = _funding_window(snap, symbol, hours)
     if len(bn) < 3:
-        raise ToolError("insufficient Binance funding data")  # need >= 10 periods
+        raise ToolError("insufficient Binance funding data")
     hl_apr = q.annualize_funding_pct(sum(hl) / len(hl), INTERVAL_H["hyperliquid"])
-    bn_apr = q.annualize_funding_pct(sum(bn) / len(bn), INTERVAL_H["binance"])
+    bn_apr = q.annualize_funding_pct(sum(bn) / len(bn), bn_interval)
     return {"hl_apr_pct": _r(hl_apr), "binance_apr_pct": _r(bn_apr), "spread_apr_pct": _r(hl_apr - bn_apr)}
 
 
@@ -130,6 +143,7 @@ def liq_stats(snap: Snapshot, symbol: str, vol_window: int = 168) -> dict:
         "sigma_hourly_pct": _r(sigma * 100),
         "touch_prob_24h": _r(q.touch_probability(d, sigma, 24)),
         "touch_prob_168h": _r(q.touch_probability(d, sigma, 168)),
+        "touch_prob_168h_fat": _r(q.touch_probability_fat(d, sigma, 168)),
     }
 
 
@@ -182,9 +196,9 @@ REGISTRY = {
     "funding_stats": ToolSpec(funding_stats, "Annualized mean funding rate (percent) and share of positive periods over the last 21 funding periods."),
     "trend_stats": ToolSpec(trend_stats, "Return (percent) and z-score of the move over the last 168 hourly bars."),
     "vol_stats": ToolSpec(vol_stats, "24h vs 7d realized volatility and their ratio."),
-    "carry_stats": ToolSpec(carry_stats, "Funding carry net of round-trip costs, break-even periods, funding half-life and basis."),
+    "carry_stats": ToolSpec(carry_stats, "Funding carry net of round-trip costs, break-even hours, funding half-life and basis."),
     "xvenue_stats": ToolSpec(xvenue_stats, "Hyperliquid vs Binance funding, annualized, and their spread."),
-    "liq_stats": ToolSpec(liq_stats, "Probability the short perp leg touches its liquidation price within 24h and 7d."),
+    "liq_stats": ToolSpec(liq_stats, "Probability the short perp leg touches its liquidation price within 24h and 7d (normal and fat-tailed)."),
     "volfc_stats": ToolSpec(volfc_stats, "Realized vol (Yang-Zhang and close-to-close, 7d) vs GARCH(1,1) and HAR next-24h forecasts."),
     "regime_stats": ToolSpec(regime_stats, "Variance ratio test and Hurst exponent on 30 days of hourly returns."),
     "oi_check": ToolSpec(oi_check, "Checks open interest against traded volume for misreporting."),

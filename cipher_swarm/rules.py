@@ -17,7 +17,7 @@ LIQ = {
     "leverage": 3.0,         # isolated short perp leg
     "maint_margin": 0.005,
 }
-INTERVAL_H = {"binance": 8.0, "hyperliquid": 1.0}
+INTERVAL_H = {"hyperliquid": 1.0}  # Binance intervals vary per symbol and are inferred from the data
 
 THRESHOLDS = {
     "funding_candidate_apr_pct": 8.0,
@@ -50,9 +50,9 @@ TOPIC_METRICS = {
     "funding": ("annualized_pct", "positive_frac"),
     "trend": ("return_pct", "z"),
     "vol": ("vol_ratio",),
-    "carry": ("net_apr_pct", "funding_apr_pct", "breakeven_periods", "half_life_h", "basis_pct"),
+    "carry": ("net_apr_pct", "funding_apr_pct", "breakeven_h", "half_life_h", "basis_pct"),
     "xvenue": ("hl_apr_pct", "binance_apr_pct", "spread_apr_pct"),
-    "liq": ("liq_distance_pct", "sigma_hourly_pct", "touch_prob_24h", "touch_prob_168h"),
+    "liq": ("liq_distance_pct", "sigma_hourly_pct", "touch_prob_24h", "touch_prob_168h", "touch_prob_168h_fat"),
     "volfc": ("yz_vol_pct", "cc_vol_pct", "garch_vol_pct", "har_vol_pct", "forecast_ratio"),
     "regime": ("vr_24", "vr_z", "hurst"),
     "oi_check": ("violation_frac", "max_excess_ratio", "oi_change_7d_pct"),
@@ -72,7 +72,7 @@ LABELS = {
 RANGES = {
     "positive_frac": (0.0, 1.0), "touch_prob_24h": (0.0, 1.0), "touch_prob_168h": (0.0, 1.0),
     "violation_frac": (0.0, 1.0), "liq_distance_pct": (0.0, 100.0), "hurst": (-1.0, 2.0),
-    "breakeven_periods": (0.0, 9999.0), "half_life_h": (0.0, 9999.0 * 8), "vr_24": (0.0, 100.0),
+    "breakeven_h": (0.0, 9999.0), "half_life_h": (0.0, 9999.0), "vr_24": (0.0, 100.0), "touch_prob_168h_fat": (0.0, 1.0),
 }
 
 T = THRESHOLDS
@@ -110,7 +110,9 @@ def label_xvenue(m):
 
 
 def label_liq(m):
-    p = m["touch_prob_168h"]
+    # Label on the worse of the two: fat tails dominate far from the liquidation price, while at the same
+    # variance the normal puts more weight on moderate moves. Taking the max is conservative in both regions.
+    p = max(m["touch_prob_168h"], m["touch_prob_168h_fat"])
     return "safe" if p < T["liq_safe_p168"] else "caution" if p < T["liq_caution_p168"] else "unsafe"
 
 
@@ -143,7 +145,7 @@ _RULES_TEXT = {
     "carry": f"'skip' if net_apr_pct<=0; 'harvest' if net_apr_pct>={T['carry_harvest_net_apr_pct']} and "
              f"half_life_h>={T['carry_min_half_life_h']}; else 'marginal'.",
     "xvenue": f"'hl_richer' if spread_apr_pct>={T['xvenue_spread_apr_pct']}, 'binance_richer' if <=-{T['xvenue_spread_apr_pct']}, else 'aligned'.",
-    "liq": f"'safe' if touch_prob_168h<{T['liq_safe_p168']}, 'caution' if <{T['liq_caution_p168']}, else 'unsafe'.",
+    "liq": f"p = max(touch_prob_168h, touch_prob_168h_fat); 'safe' if p<{T['liq_safe_p168']}, 'caution' if <{T['liq_caution_p168']}, else 'unsafe'.",
     "volfc": f"'rising' if forecast_ratio>={T['volfc_rising']}, 'falling' if <={T['volfc_falling']}, else 'flat'.",
     "regime": f"'trending' if vr_z>={T['regime_z']}, 'mean_reverting' if vr_z<=-{T['regime_z']}, else 'random_walk'.",
     "oi_check": f"'clean' if violation_frac==0, 'suspect' if <{T['oi_suspect_frac']}, else 'unreliable'.",
@@ -222,10 +224,10 @@ ALL_LABELERS = {**LABELERS, **RISK_LABELERS}
 # ---- challenge allowlist: parameter changes a challenger may ask the judge to recompute -----
 # Each tests whether a label survives a reasonable alternative choice of window or assumption.
 PERTURBATIONS = {
-    "funding": {"periods": [9, 42]},
+    "funding": {"hours": [72, 336]},
     "trend": {"bars": [72, 336]},
     "vol": {"short": [12, 48]},
-    "carry": {"window": [9, 42], "hold_days": [7.0, 30.0]},
+    "carry": {"hours": [72, 336], "hold_days": [7.0, 30.0]},
     "xvenue": {"hours": [72, 336]},
     "liq": {"vol_window": [72, 336]},
     "volfc": {"garch_window": [360, 1440]},

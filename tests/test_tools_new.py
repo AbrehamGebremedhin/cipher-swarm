@@ -47,7 +47,25 @@ class TestNewTools(unittest.TestCase):
         cost = q.amortized_cost_apr_pct(COSTS["round_trip_bps"], COSTS["hold_days"])
         self.assertAlmostEqual(m["net_apr_pct"], m["funding_apr_pct"] - cost, places=5)
         if m["funding_apr_pct"] <= 0:
-            self.assertEqual(m["breakeven_periods"], q.CAP)
+            self.assertEqual(m["breakeven_h"], q.CAP)
+
+    def test_funding_maths_is_independent_of_the_symbols_interval(self):
+        """Same economic carry published every 8h, 4h or 1h must give the same APR and break-even time."""
+        out = {}
+        with tempfile.TemporaryDirectory() as d:
+            for iv in (8, 4, 1):
+                sn = snap_at(d, f"iv{iv}.db", funding_intervals={"BTCUSDT": iv})
+                try:
+                    f = compute_cell(sn, TRADING, "funding", "BTCUSDT")
+                    c = compute_cell(sn, TRADING, "carry", "BTCUSDT")
+                    x = compute_cell(sn, TRADING, "xvenue", "BTCUSDT")
+                    out[iv] = (f["interval_h"], f["annualized_pct"], c["funding_apr_pct"], c["breakeven_h"], x["binance_apr_pct"])
+                finally:
+                    sn.close()
+        for iv in (4, 1):
+            self.assertEqual(out[iv][0], float(iv))
+            for k in range(1, 5):
+                self.assertAlmostEqual(out[iv][k], out[8][k], places=3, msg=(iv, k))
 
     def test_xvenue_missing_listing_is_a_tool_error(self):
         with self.assertRaises(ToolError):

@@ -5,7 +5,8 @@ NOT been run (the build sandbox has no network). Expect to fix small things on f
 
 Public endpoints only, no API keys:
   Binance  GET /fapi/v1/klines               hourly OHLCV (limit 1500)
-           GET /fapi/v1/fundingRate          8h funding history (limit 1000)
+           GET /fapi/v1/fundingRate          funding history, paged (limit 1000); the interval is per symbol
+                                             (8h, 4h or 1h) and is inferred from the timestamps
            GET /fapi/v1/premiumIndexKlines   hourly premium index (limit 1500)
            GET /futures/data/openInterestHist hourly OI; Binance only serves about the last 30 days,
                                              so for longer history poll and keep your own copy
@@ -97,8 +98,16 @@ def fetch_symbol(symbol: str, hours: int, now_ms: int, fetch: Fetch = http_fetch
     start = now_ms - (hours + 2) * HOUR_MS
     kl = fetch(_q("/fapi/v1/klines", symbol=symbol, interval="1h", startTime=start, limit=1500), None)
     time.sleep(pause)
-    fr = fetch(_q("/fapi/v1/fundingRate", symbol=symbol, startTime=start, limit=1000), None)
-    time.sleep(pause)
+    fr, cursor = [], start
+    for _ in range(10):  # 1000 rows per page; a 1h-interval symbol needs two pages for 60 days
+        page = fetch(_q("/fapi/v1/fundingRate", symbol=symbol, startTime=cursor, limit=1000), None)
+        time.sleep(pause)
+        if not page:
+            break
+        fr += page
+        if len(page) < 1000:
+            break
+        cursor = max(int(r["fundingTime"]) for r in page) + 1
     pr = fetch(_q("/fapi/v1/premiumIndexKlines", symbol=symbol, interval="1h", startTime=start, limit=1500), None)
     time.sleep(pause)
     oi = fetch(_q("/futures/data/openInterestHist", symbol=symbol, period="1h", limit=500), None)

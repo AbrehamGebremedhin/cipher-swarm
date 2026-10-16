@@ -1,0 +1,103 @@
+# Test plan: first live run
+
+Status: **ready for test** (tag `test-ready-2026-10-17`). All 158 offline tests pass. Three things have never run against the real world: the live exporter, the DeepSeek client and the Hedera adapter. The stages below bring them in one at a time, so a failure points at one thing.
+
+Run everything from the repo root. Stop at the first stage that fails, and keep its output.
+
+## Stage 0: install and offline tests (~3 min)
+
+```bash
+python3 --version                                   # needs 3.11+
+python3 -W ignore -m unittest discover -s tests     # expect: Ran 158 tests ... OK
+```
+**Pass:** OK. **If not:** don't go further; the failure is environmental (Python version, disk).
+
+## Stage 1: preflight (~10 s)
+
+```bash
+python3 -m cipher_swarm preflight
+```
+**Pass:** PASS for python, disk, binance, hyperliquid. **If Binance fails with 403/451:** that machine's IP is region-blocked. Run stage 3 on a machine Binance accepts (for example your laptop) and copy `snap.db` over; everything after that works offline from the snapshot.
+
+## Stage 2: offline full run with the local ledger (~1 min)
+
+```bash
+mkdir -p runs/offline && python3 -m cipher_swarm snapshot --out runs/offline/snap.db
+SWARM_MOCK='{"latency_s":0}' python3 -m cipher_swarm run --db runs/offline/swarm.db --snapshot runs/offline/snap.db \
+  --workers 4 --run-id offline1 --out runs/offline/brief.json --alloc-out runs/offline/alloc.json \
+  --defense-out runs/offline/defense.json
+python3 -m cipher_swarm gate --brief runs/offline/brief.json --max-age 1e9          # expect ACCEPT
+python3 -m cipher_swarm gate --brief runs/offline/alloc.json --max-age 1e9          # expect REJECT (by design)
+python3 -m cipher_swarm verify-ledger --db runs/offline/swarm.db --run-id offline1 --ledger local:runs/offline/ledger.db
+```
+**Pass:**
+- coverage 210/216 (the 6 missing are tier-4 coins not on Hyperliquid in the synthetic data);
+- `ledger: OK`;
+- the brief is accepted and the allocation report is rejected;
+- `verify-ledger` prints `"ok": true`.
+
+## Stage 3: live market data (~2–4 min, no keys needed)
+
+```bash
+mkdir -p runs/live && python3 -m cipher_swarm snapshot --source live --out runs/live/snap.db
+python3 - <<'PY'
+import json, sqlite3
+db = sqlite3.connect("runs/live/snap.db")
+print(json.dumps(json.loads(dict(db.execute("select k, v from meta"))["counts"]), indent=1))
+PY
+```
+**Pass:** every trading symbol has about 1440 candles, about 1440 premium rows, about 500 OI rows (Binance keeps ~30 days), and funding rows that match its interval (about 180 for 8h, 360 for 4h, 1440 for 1h).
+
+Then run the swarm on live data with the **mock** model (still free):
+```bash
+SWARM_MOCK='{"latency_s":0}' python3 -m cipher_swarm run --db runs/live/swarm.db --snapshot runs/live/snap.db \
+  --workers 4 --run-id live1 --out runs/live/brief.json --alloc-out runs/live/alloc.json --defense-out runs/live/defense.json
+```
+**Pass:** the run finishes and `ledger: OK`. Missing cells should only be ones with an explanation (e.g. a coin not on Hyperliquid). **Look at:** `funding.interval_h` per coin in `brief.json`, and whether the carry and liquidation labels look plausible against what you know about the market today.
+
+**Likely first-run fixes:** a Hyperliquid coin name that differs from Binance's (`live.HL_COIN_OVERRIDES`), or a symbol in the placeholder universe that Binance has delisted (edit the universe file and pass `--universe`).
+
+## Stage 4: DeepSeek on a small slice (~1–2 min, a few cents)
+
+```bash
+export DEEPSEEK_API_KEY=...            # optional: export SWARM_DEEPSEEK_MODEL=deepseek-flash
+python3 -m cipher_swarm preflight --llm deepseek       # must PASS: key works and model exists
+python3 -m cipher_swarm run --llm deepseek --db runs/live/ds.db --snapshot runs/live/snap.db --workers 2 \
+  --run-id ds1 --symbols BTCUSDT,ETHUSDT --topics funding,carry,liq --no-allocate --no-ledger \
+  --token-cap 300000 --out runs/live/ds-brief.json
+python3 -m cipher_swarm status --db runs/live/ds.db --run-id ds1
+```
+**Pass:** most cells are verified. **If cells are refuted:** read the reasons, which are logged per finding in the verify tasks (`value_mismatch`, `label_mismatch`, `evidence_mismatch`). A real model will make some mistakes; that's what the verifier is for. Many `malformed model output` failures mean the prompt or the response format needs adjusting for this model, for example if thinking mode wraps the JSON in text.
+
+## Stage 5: Hedera testnet (~2 min, free testnet HBAR)
+
+1. Create a testnet account at portal.hedera.com and note the account ID and the DER-encoded ECDSA private key.
+2. Run:
+```bash
+pip install hiero_sdk_python
+export HEDERA_OPERATOR_ID=0.0.x HEDERA_OPERATOR_KEY=302e...
+python3 -m cipher_swarm preflight --ledger hedera:testnet                       # SDK, credentials, balance
+SWARM_MOCK='{"latency_s":0}' python3 -m cipher_swarm run --ledger hedera:testnet --db runs/live/hd.db \
+  --snapshot runs/live/snap.db --workers 3 --run-id hd1 --symbols BTCUSDT,ETHUSDT,SOLUSDT,TRXUSDT \
+  --out runs/live/hd-brief.json --alloc-out runs/live/hd-alloc.json --defense-out runs/live/hd-defense.json
+python3 -m cipher_swarm verify-ledger --db runs/live/hd.db --run-id hd1 --ledger hedera:testnet
+```
+**Pass:** `ledger: OK`, and `verify-ledger` is ok. The topic ID appears in `defense.json` under `research_anchor`; look it up on hashscan.io (testnet) to see the two messages. **To reuse one topic across runs:** `export SWARM_LEDGER_TOPIC=0.0.y`.
+
+## Stage 6: full run (all coins, DeepSeek, Hedera)
+
+Only after stages 3–5 pass:
+```bash
+python3 -m cipher_swarm run --llm deepseek --ledger hedera:testnet --db runs/full/swarm.db --snapshot runs/live/snap.db \
+  --workers 4 --run-id full1 --out runs/full/brief.json --alloc-out runs/full/alloc.json --defense-out runs/full/defense.json
+```
+[Guessing] Cost: about 400–500 model calls. That's a few million tokens at most, likely under a couple of dollars at `deepseek-flash` prices; the `--token-cap` default (2M) stops the run if it overshoots. Hedera testnet is free.
+
+**What to look at afterwards:**
+- coverage, and the refuted reasons by topic;
+- which allocation methods pass the limits (expect the 3x-leverage squeeze finding unless you've changed `rules.LIQ`);
+- the defense summary: how many cells are fragile, and which challenges flipped them.
+
+## Before trusting any of it
+
+Set the placeholders in `cipher_swarm/rules.py`: fees (`COSTS`), short-leg leverage (`LIQ`), limits (`ALLOC`) and the universe. See `docs/REVIEW.md` for known limitations.

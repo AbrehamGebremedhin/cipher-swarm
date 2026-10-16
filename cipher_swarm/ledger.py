@@ -182,7 +182,7 @@ class HederaLedger:
                 self._sdk = sdk
             op_id = sdk.AccountId.from_string(os.environ["HEDERA_OPERATOR_ID"])
             self._key = sdk.PrivateKey.from_string_der(os.environ["HEDERA_OPERATOR_KEY"])
-            self._client = sdk.Client()  # the SDK's default client targets testnet
+            self._client = sdk.Client(sdk.Network(self.network)) if hasattr(sdk, "Network") else sdk.Client()
             self._client.set_operator(op_id, self._key)
         return self._sdk, self._client, self._key
 
@@ -197,15 +197,28 @@ class HederaLedger:
             raise LedgerError(f"message {len(message)} bytes > {MAX_MESSAGE}")
         sdk, client, key = self._connect()
         tx = (sdk.TopicMessageSubmitTransaction().set_topic_id(sdk.TopicId.from_string(topic_id))
-              .set_message(message.decode()).freeze_with(client).sign(key))
-        tx.execute(client)
-        # Read back the consensus record from the mirror node instead of relying on SDK receipt field names.
+              .set_message(message).freeze_with(client).sign(key))
+        receipt = tx.execute(client)
+        ok = getattr(getattr(sdk, "ResponseCode", None), "SUCCESS", None)
+        if ok is not None and getattr(receipt, "status", ok) != ok:
+            raise LedgerError(f"HCS submit failed with status {getattr(receipt, 'status', '?')}")
+        seq = getattr(receipt, "topic_sequence_number", None)
+        # The receipt has no consensus timestamp; read the message back from the mirror node (a few seconds' lag).
         for _ in range(self.poll_max):
-            page = self.http_get(f"{self.mirror}/api/v1/topics/{topic_id}/messages?order=desc&limit=25")
-            for m in page.get("messages", []):
-                if base64.b64decode(m["message"]) == message:
-                    return {"topic_id": topic_id, "sequence_number": int(m["sequence_number"]),
-                            "consensus_timestamp": m["consensus_timestamp"], "running_hash": m.get("running_hash")}
+            try:
+                if seq:
+                    m = self.http_get(f"{self.mirror}/api/v1/topics/{topic_id}/messages/{int(seq)}")
+                    if "message" in m and base64.b64decode(m["message"]) == message:
+                        return {"topic_id": topic_id, "sequence_number": int(seq),
+                                "consensus_timestamp": m["consensus_timestamp"], "running_hash": m.get("running_hash")}
+                else:
+                    page = self.http_get(f"{self.mirror}/api/v1/topics/{topic_id}/messages?order=desc&limit=25")
+                    for m in page.get("messages", []):
+                        if base64.b64decode(m["message"]) == message:
+                            return {"topic_id": topic_id, "sequence_number": int(m["sequence_number"]),
+                                    "consensus_timestamp": m["consensus_timestamp"], "running_hash": m.get("running_hash")}
+            except Exception:  # mirror not caught up yet (404) or transient error
+                pass
             time.sleep(self.poll_s)
         raise LedgerError("submitted, but the message did not appear on the mirror node in time")
 

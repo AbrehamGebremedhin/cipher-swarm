@@ -26,6 +26,15 @@ def norm_cdf(x: float) -> float:
 
 
 # ---------------------------------------------------------------- carry
+def infer_interval_h(timestamps_s) -> float:
+    """Funding interval from the data itself (median gap). Binance sets it per symbol (8h, 4h, 1h)."""
+    ts = sorted(timestamps_s)
+    if len(ts) < 3:
+        raise ValueError("need at least 3 funding timestamps")
+    gaps = sorted(b - a for a, b in zip(ts, ts[1:]))
+    return round(gaps[len(gaps) // 2] / 3600.0, 3)
+
+
 def annualize_funding_pct(mean_rate_per_period: float, interval_h: float) -> float:
     """Mean funding per period -> simple annualized percent."""
     return mean_rate_per_period * (HOURS_PER_YEAR / interval_h) * 100.0
@@ -79,6 +88,24 @@ def touch_probability(distance: float, sigma_per_hour: float, hours: float) -> f
         return 0.0
     z = math.log1p(distance) / (sigma_per_hour * math.sqrt(hours))
     return min(1.0, 2.0 * (1.0 - norm_cdf(z)))
+
+
+def t3_cdf(x: float) -> float:
+    """CDF of Student's t with 3 degrees of freedom (closed form)."""
+    u = x / math.sqrt(3.0)
+    return 0.5 + (math.atan(u) + u / (1 + u * u)) / math.pi
+
+
+def touch_probability_fat(distance: float, sigma_per_hour: float, hours: float) -> float:
+    """Heavy-tailed variant: the horizon move is Student-t(3) scaled to the same variance.
+    Crypto tail indices are roughly 1.5-3, so the normal version understates tail risk.
+    A conservative heuristic (reflection applied to the t endpoint), not an exact first-passage law."""
+    if distance <= 0:
+        return 1.0
+    if sigma_per_hour <= 0 or hours <= 0:
+        return 0.0
+    z = math.log1p(distance) / (sigma_per_hour * math.sqrt(hours))
+    return min(1.0, 2.0 * (1.0 - t3_cdf(z * math.sqrt(3.0))))
 
 
 # ---------------------------------------------------------------- volatility
@@ -199,9 +226,11 @@ def har_forecast_var(r: Sequence[float], horizon: int = 24) -> float:
 
 
 # ---------------------------------------------------------------- regime
-def variance_ratio(r: Sequence[float], q: int) -> tuple[float, float]:
-    """Lo-MacKinlay variance ratio with overlapping q-sums and the homoskedastic z-statistic.
-    VR > 1: positive autocorrelation (trending). VR < 1: mean reversion."""
+def variance_ratio(r: Sequence[float], q: int, robust: bool = True) -> tuple[float, float]:
+    """Lo-MacKinlay variance ratio with overlapping q-sums.
+    VR > 1: positive autocorrelation (trending). VR < 1: mean reversion.
+    robust=True (default) returns the heteroskedasticity-consistent z*(q). Crypto volatility clusters,
+    and the homoskedastic z then rejects 'random walk' far too often."""
     T = len(r)
     if T < 4 * q:
         raise ValueError("not enough data for variance ratio")
@@ -215,8 +244,15 @@ def variance_ratio(r: Sequence[float], q: int) -> tuple[float, float]:
     m = q * (T - q + 1) * (1 - q / T)
     varq = sum((x - q * mu) ** 2 for x in sums) / m
     vr = varq / var1 if var1 > 0 else 1.0
-    z = (vr - 1) / math.sqrt(2 * (2 * q - 1) * (q - 1) / (3 * q * T))
-    return vr, z
+    if not robust:
+        return vr, (vr - 1) / math.sqrt(2 * (2 * q - 1) * (q - 1) / (3 * q * T))
+    e2 = [(x - mu) ** 2 for x in r]
+    s2 = sum(e2)
+    theta = 0.0
+    for j in range(1, q):
+        delta = T * sum(e2[t] * e2[t - j] for t in range(j, T)) / (s2 * s2)
+        theta += (2 * (q - j) / q) ** 2 * delta
+    return vr, (math.sqrt(T) * (vr - 1) / math.sqrt(theta)) if theta > 0 else 0.0
 
 
 def hurst_rs(r: Sequence[float], sizes: Sequence[int] = (8, 16, 32, 64, 128)) -> float:

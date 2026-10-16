@@ -63,8 +63,12 @@ CREATE TABLE oi(symbol TEXT, ts INTEGER, oi REAL, volume REAL, PRIMARY KEY(symbo
 # oi: hourly open interest at bar end and contracts traded during the bar.
 
 
+DEFAULT_FUNDING_INTERVALS = {"ARBUSDT": 4, "OPUSDT": 4, "INJUSDT": 1}  # Binance varies the interval per symbol
+
+
 def build_snapshot(path: str, universe: dict, seed: int = 7, as_of: Optional[float] = None, hours: int = 1440,
-                   hl_unlisted_tiers: tuple = ("tier4",), oi_misreporters: int = 2) -> str:
+                   hl_unlisted_tiers: tuple = ("tier4",), oi_misreporters: int = 2,
+                   funding_intervals: Optional[dict] = None) -> str:
     """Synthetic snapshot with deliberately varied regimes so every label gets exercised:
     per-symbol drift segments, autocorrelated returns on some symbols, a volatility burst at the end
     on some, Hyperliquid listings missing for `hl_unlisted_tiers`, and `oi_misreporters` symbols whose
@@ -79,6 +83,7 @@ def build_snapshot(path: str, universe: dict, seed: int = 7, as_of: Optional[flo
     symbols = trading + list(universe.get("training_only", []))
     unlisted = {s for t in hl_unlisted_tiers for s in universe["trading"].get(t, [])}
     misreport = set(random.Random(f"{seed}:oi").sample(trading, min(oi_misreporters, len(trading))))
+    intervals = DEFAULT_FUNDING_INTERVALS if funding_intervals is None else funding_intervals
     for sym in symbols:
         rng = random.Random(f"{seed}:{sym}")
         price = rng.uniform(5, 800)
@@ -101,11 +106,16 @@ def build_snapshot(path: str, universe: dict, seed: int = 7, as_of: Optional[flo
 
         base = rng.choice([-0.00005, 0.00002, 0.0001, 0.00015, 0.00025])
         rho = rng.choice([0.6, 0.85, 0.95])
-        x, frows = base, []
+        x, frows = base, []  # frows: the latent 8h-equivalent funding path
         for j in range(hours // 8):
             x = base + rho * (x - base) + rng.gauss(0, 0.00004)
             frows.append((sym, int(as_of - (hours // 8 - j) * 8 * 3600), x))
-        db.executemany("INSERT INTO funding VALUES (?,?,?)", frows)
+        iv = int(intervals.get(sym, 8))
+        brows = []  # what Binance would publish at this symbol's interval: same carry per hour
+        for i in range(0, hours, iv):
+            block = frows[min(len(frows) - 1, i // 8)][2]
+            brows.append((sym, int(as_of - (hours - i) * 3600) + (iv - 1) * 3600, block * iv / 8))
+        db.executemany("INSERT INTO funding VALUES (?,?,?)", brows)
 
         if sym not in unlisted:
             offset = rng.choice([-0.00004, 0.0, 0.0, 0.00006])  # per 8h equivalent

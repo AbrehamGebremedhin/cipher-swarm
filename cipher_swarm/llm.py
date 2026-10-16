@@ -170,8 +170,11 @@ class DeepSeekLLM:
     """Minimal client for DeepSeek's OpenAI-compatible chat API.
     NOT exercised in this build: the sandbox has no network. Treat as a starting point."""
 
-    def __init__(self, model: str = "deepseek-chat", base_url: str = "https://api.deepseek.com", timeout: float = 60.0):
-        self.model, self.url, self.timeout = model, base_url.rstrip("/") + "/chat/completions", timeout
+    def __init__(self, model: Optional[str] = None, base_url: str = "https://api.deepseek.com", timeout: float = 120.0):
+        # As of Oct 2026 DeepSeek's pricing page lists `deepseek-flash` (V4.1-Flash) and `deepseek-v4-pro`;
+        # both support tool calls and default to thinking mode. Override with SWARM_DEEPSEEK_MODEL.
+        self.model = model or os.environ.get("SWARM_DEEPSEEK_MODEL", "deepseek-flash")
+        self.url, self.timeout = base_url.rstrip("/") + "/chat/completions", timeout
         self.key = os.environ["DEEPSEEK_API_KEY"]
 
     def complete(self, messages, tools, meta) -> LLMResponse:
