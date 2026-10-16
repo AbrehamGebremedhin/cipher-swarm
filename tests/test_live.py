@@ -1,0 +1,119 @@
+"""The exporter's network path is untested here (no network). These tests feed it fake
+responses in the exact shapes the APIs return and check parsing, joining and that every
+research tool runs on the resulting snapshot."""
+import json
+import math
+import os
+import random
+import tempfile
+import unittest
+import urllib.parse
+
+from cipher_swarm import live
+from cipher_swarm.rules import TOPICS
+from cipher_swarm.snapshot import Snapshot
+from cipher_swarm.tools import ToolError, compute_cell
+
+HOUR = 3_600_000
+NOW = 1_800_000_000_000 + 1_234_567  # mid-hour, so the last kline is still forming
+UNIVERSE = {"trading": {"tier1": ["BTCUSDT", "ETHUSDT"], "tier4": ["SUIUSDT"]}, "training_only": ["AXSUSDT"]}
+NOT_ON_HL = {"SUI"}
+
+
+class FakeAPI:
+    """Serves Binance/Hyperliquid-shaped JSON generated from a seeded walk."""
+
+    def __init__(self, hours=1500):
+        self.hours, self.calls = hours, []
+
+    def _bars(self, sym):
+        rng, p, out = random.Random(sym), 100.0, []
+        start = (NOW // HOUR - self.hours) * HOUR
+        for i in range(self.hours + 1):  # last one is still forming
+            o = p
+            p *= math.exp(rng.gauss(0, 0.008))
+            h, l = max(o, p) * 1.002, min(o, p) * 0.998
+            t = start + i * HOUR
+            out.append([t, str(o), str(h), str(l), str(p), str(rng.uniform(1e3, 1e4)), t + HOUR - 1,
+                        "0", 100, "0", "0", "0"])
+        return out
+
+    def __call__(self, url, body):
+        self.calls.append((url, body))
+        if body is not None:
+            coin = body["coin"]
+            if coin in NOT_ON_HL:
+                return []
+            start = max(body["startTime"], (NOW // HOUR - 1500) * HOUR)
+            times = list(range((start // HOUR + 1) * HOUR, NOW, HOUR))[:500]  # 500 per page
+            return [{"coin": coin, "fundingRate": "0.0000125", "premium": "0.0001", "time": t} for t in times]
+        u = urllib.parse.urlparse(url)
+        qs = dict(urllib.parse.parse_qsl(u.query))
+        sym = qs["symbol"]
+        if u.path == "/fapi/v1/klines":
+            return self._bars(sym)
+        if u.path == "/fapi/v1/premiumIndexKlines":
+            return [[b[0], "0.0001", "0.0002", "0", "0.00015", "0", b[6], "0", 0, "0", "0", "0"] for b in self._bars(sym)]
+        if u.path == "/fapi/v1/fundingRate":
+            first = (int(qs["startTime"]) // (8 * HOUR) + 1) * 8 * HOUR
+            return [{"symbol": sym, "fundingTime": t + 3, "fundingRate": "0.00010000", "markPrice": "1"}
+                    for t in range(first, NOW, 8 * HOUR)][:1000]
+        if u.path == "/futures/data/openInterestHist":
+            bars = self._bars(sym)[-501:-1]
+            lvl, out = 1e6, []
+            for b in bars:
+                lvl += 0.3 * float(b[5])
+                out.append({"symbol": sym, "sumOpenInterest": str(lvl), "sumOpenInterestValue": "0",
+                            "timestamp": b[0] + HOUR})
+            return out
+        raise AssertionError(f"unexpected url {url}")
+
+
+class TestParsers(unittest.TestCase):
+    def test_forming_kline_dropped(self):
+        bars = FakeAPI(10)._bars("BTCUSDT")
+        self.assertEqual(len(live.parse_klines(bars, NOW)), 10)
+
+    def test_funding_dedup_and_sort(self):
+        rows = [{"fundingTime": 2000, "fundingRate": "0.1"}, {"fundingTime": 1000, "fundingRate": "0.2"},
+                {"fundingTime": 2000, "fundingRate": "0.1"}]
+        self.assertEqual(live.parse_funding(rows), [(1, 0.2), (2, 0.1)])
+
+    def test_oi_joined_to_the_bar_that_ended_at_the_sample(self):
+        candles = [(0, 1, 1, 1, 1, 50.0), (3600, 1, 1, 1, 1, 70.0)]
+        oi = [(3600, 1000.0), (7200, 1010.0), (10800, 999.0)]  # last has no bar
+        self.assertEqual(live.join_oi_volume(oi, candles), [(0, 1000.0, 50.0), (3600, 1010.0, 70.0)])
+
+
+class TestExport(unittest.TestCase):
+    def test_export_end_to_end_with_fake_api(self):
+        api = FakeAPI()
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "live.db")
+            sid = live.export_snapshot(p, UNIVERSE, hours=1440, fetch=api, now_ms=NOW, pause=0)
+            snap = Snapshot(p)
+            try:
+                self.assertEqual(snap.id, sid)
+                self.assertEqual(len(snap.candles("BTCUSDT", 5000)), 1440)
+                self.assertFalse(snap.candles("AXSUSDT", 10))  # training-only never exported
+                self.assertGreater(len(snap.funding_hl("BTCUSDT", 5000)), 1000)  # pagination worked
+                trading = ["BTCUSDT", "ETHUSDT", "SUIUSDT"]
+                for t in TOPICS:
+                    for s in trading:
+                        if t == "xvenue" and s == "SUIUSDT":
+                            with self.assertRaises(ToolError):
+                                compute_cell(snap, trading, t, s)
+                        else:
+                            compute_cell(snap, trading, t, s)
+                carry = compute_cell(snap, trading, "carry", "BTCUSDT")
+                self.assertAlmostEqual(carry["funding_apr_pct"], 10.95, places=4)
+                self.assertAlmostEqual(compute_cell(snap, trading, "xvenue", "BTCUSDT")["spread_apr_pct"], 0.0, places=4)
+                self.assertEqual(compute_cell(snap, trading, "oi_check", "BTCUSDT")["violation_frac"], 0.0)
+            finally:
+                snap.close()
+            self.assertFalse(os.path.exists(p + ".tmp"))
+        self.assertTrue(all("AXS" not in (u + json.dumps(b)) for u, b in api.calls))
+
+
+if __name__ == "__main__":
+    unittest.main()

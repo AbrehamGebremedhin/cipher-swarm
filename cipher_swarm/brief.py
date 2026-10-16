@@ -22,7 +22,7 @@ import tempfile
 import time
 from typing import Optional
 
-from .rules import LABELS, TOPIC_METRICS, TOPICS
+from .rules import LABELS, RANGES, TOPIC_METRICS, TOPICS
 from .snapshot import trading_symbols, universe_digest
 
 SCHEMA_VERSION = 1
@@ -133,8 +133,8 @@ def validate_brief(brief, universe: dict, now: Optional[float] = None, max_age_s
                 for name, val in m.items():
                     if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
                         v.append(f"{sym}:{topic}:{name}: not a finite number")
-                if topic == "funding" and isinstance(m.get("positive_frac"), (int, float)) and not 0 <= m["positive_frac"] <= 1:
-                    v.append(f"{sym}:{topic}: positive_frac out of [0,1]")
+                    elif name in RANGES and not RANGES[name][0] <= val <= RANGES[name][1]:
+                        v.append(f"{sym}:{topic}:{name}: out of range {list(RANGES[name])}")
             if cell["label"] not in LABELS[topic]:
                 v.append(f"{sym}:{topic}: invalid label {cell['label']!r}")
 

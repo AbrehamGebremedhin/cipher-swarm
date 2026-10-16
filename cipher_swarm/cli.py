@@ -21,9 +21,11 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="cipher_swarm")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p = sub.add_parser("snapshot", help="build a synthetic snapshot (replace with a real exporter for production)")
+    p = sub.add_parser("snapshot", help="build a snapshot: synthetic (default) or live from Binance + Hyperliquid")
     p.add_argument("--out", required=True)
     p.add_argument("--universe")
+    p.add_argument("--source", choices=["synthetic", "live"], default="synthetic")
+    p.add_argument("--hours", type=int, default=1440)
 
     p = sub.add_parser("run", help="run a research swarm and write the brief")
     p.add_argument("--db", required=True)
@@ -64,7 +66,11 @@ def main(argv=None) -> int:
         return 0
     a = ap.parse_args(argv)
     if a.cmd == "snapshot":
-        sid = build_snapshot(a.out, load_universe(a.universe))
+        if a.source == "live":
+            from .live import export_snapshot
+            sid = export_snapshot(a.out, load_universe(a.universe), hours=a.hours)
+        else:
+            sid = build_snapshot(a.out, load_universe(a.universe), hours=a.hours)
         print(f"snapshot {sid} -> {a.out}")
     elif a.cmd == "run":
         uni = load_universe(a.universe)

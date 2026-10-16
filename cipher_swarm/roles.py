@@ -119,14 +119,25 @@ def research(claim: Claim, ctx: Ctx) -> Outcome:
         if first["status"] == "done" and first["result"]["ok"]:
             return Outcome({"noop": True})  # stage 1 was verified: no second opinion needed
     box = ToolBox(ctx.snap, trading_symbols(ctx.universe), {TOPIC_TOOL[topic]})  # least privilege: one tool
-    system = SYSTEM_RESEARCH.format(metrics=list(TOPIC_METRICS[topic]), rules=rules_text())
+    system = SYSTEM_RESEARCH.format(metrics=list(TOPIC_METRICS[topic]), rules=rules_text(topic))
     user = json.dumps({"task": "research", "symbol": symbol, "topic": topic, "snapshot_id": ctx.snap.id})
+    tool_errors: list = []
+
+    def on_tool(d):
+        ctx.store.log(claim.run_id, "tool_call", claim.task_id, ctx.worker, d)
+        if d["source_id"] is None:
+            tool_errors.append(d)
+
     try:
-        text = run_agent(ctx.llm, box, system, user, loop_guard=LoopGuard(),
-                         on_tool=lambda d: ctx.store.log(claim.run_id, "tool_call", claim.task_id, ctx.worker, d))
+        text = run_agent(ctx.llm, box, system, user, loop_guard=LoopGuard(), on_tool=on_tool)
     except AgentError as e:
         raise TaskFailure(str(e), retryable=True)
-    findings = parse_findings(text)
+    try:
+        findings = parse_findings(text)
+    except TaskFailure as e:
+        if tool_errors:  # tools are deterministic over a frozen snapshot: a retry hits the same error
+            raise TaskFailure(f"tool error, no data: {e}", retryable=False)
+        raise
     return Outcome({"findings": findings, "calls": ctx.llm.calls, "tokens": ctx.llm.tokens})
 
 
@@ -224,6 +235,9 @@ def reference_brief(snap: Snapshot, universe: dict, symbols: list, topics: list)
     cells = {}
     for s in symbols:
         for t in topics:
-            truth = compute_cell(snap, trading, t, s)
+            try:
+                truth = compute_cell(snap, trading, t, s)
+            except ToolError:
+                continue  # no data for this cell (e.g. not listed on a venue): it is missing, not wrong
             cells[(s, t)] = {"metrics": {m: truth[m] for m in TOPIC_METRICS[t]}, "label": LABELERS[t](truth)}
     return build_brief(snap.id, snap.as_of, universe, cells, [(s, t) for s in symbols for t in topics])

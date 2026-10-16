@@ -15,7 +15,8 @@ import statistics
 from dataclasses import dataclass
 from typing import Callable
 
-from .rules import TOPIC_TOOL
+from . import quant as q
+from .rules import COSTS, INTERVAL_H, LIQ, TOPIC_TOOL
 from .snapshot import Snapshot
 
 ANN_FUNDING = 3 * 365  # 8h funding periods per year
@@ -71,6 +72,105 @@ def vol_stats(snap: Snapshot, symbol: str) -> dict:
     }
 
 
+def _r(x: float) -> float:
+    return round(x, 6)
+
+
+def _closes(snap: Snapshot, symbol: str, n: int, need: int) -> list[float]:
+    closes = [r[4] for r in snap.candles(symbol, n)]
+    if len(closes) < need:
+        raise ToolError("insufficient candle data")
+    return closes
+
+
+def carry_stats(snap: Snapshot, symbol: str) -> dict:
+    """Sleeve A: is the funding carry worth it after costs, and how long does it tend to last?"""
+    rates = [r[1] for r in snap.funding(symbol, 180)]
+    if len(rates) < 60:
+        raise ToolError("insufficient funding data")
+    recent = rates[-21:]  # 7 days of 8h periods
+    mean = sum(recent) / len(recent)
+    fund_apr = q.annualize_funding_pct(mean, INTERVAL_H["binance"])
+    prem = [r[1] for r in snap.premium(symbol, 24)]
+    if len(prem) < 12:
+        raise ToolError("insufficient premium data")
+    hl = q.half_life_periods(rates)
+    return {
+        "net_apr_pct": _r(fund_apr - q.amortized_cost_apr_pct(COSTS["round_trip_bps"], COSTS["hold_days"])),
+        "funding_apr_pct": _r(fund_apr),
+        "breakeven_periods": _r(q.breakeven_periods(COSTS["round_trip_bps"], mean)),
+        "half_life_h": _r(min(q.CAP * 8, hl * INTERVAL_H["binance"])),
+        "basis_pct": _r(sum(prem) / len(prem) * 100),
+    }
+
+
+def xvenue_stats(snap: Snapshot, symbol: str) -> dict:
+    """Sleeve A: Hyperliquid vs Binance funding over the last 7 days, both annualized."""
+    hl = [r[1] for r in snap.funding_hl(symbol, 168)]
+    if len(hl) < 100:
+        raise ToolError("no Hyperliquid funding for this symbol (not listed or no data)")
+    bn = [r[1] for r in snap.funding(symbol, 21)]
+    if len(bn) < 10:
+        raise ToolError("insufficient Binance funding data")
+    hl_apr = q.annualize_funding_pct(sum(hl) / len(hl), INTERVAL_H["hyperliquid"])
+    bn_apr = q.annualize_funding_pct(sum(bn) / len(bn), INTERVAL_H["binance"])
+    return {"hl_apr_pct": _r(hl_apr), "binance_apr_pct": _r(bn_apr), "spread_apr_pct": _r(hl_apr - bn_apr)}
+
+
+def liq_stats(snap: Snapshot, symbol: str) -> dict:
+    """Sleeve A risk: chance the short perp leg touches its liquidation price (driftless model)."""
+    bars = [r[1:5] for r in snap.candles(symbol, 169)]
+    if len(bars) < 100:
+        raise ToolError("insufficient candle data")
+    cc = statistics.variance(q.log_returns([b[3] for b in bars]))
+    sigma = max(q.yang_zhang_var(bars), cc) ** 0.5  # risk tool: take the more pessimistic estimator
+    d = q.short_liq_distance(LIQ["leverage"], LIQ["maint_margin"])
+    return {
+        "liq_distance_pct": _r(d * 100),
+        "sigma_hourly_pct": _r(sigma * 100),
+        "touch_prob_24h": _r(q.touch_probability(d, sigma, 24)),
+        "touch_prob_168h": _r(q.touch_probability(d, sigma, 168)),
+    }
+
+
+def volfc_stats(snap: Snapshot, symbol: str) -> dict:
+    """Sleeve B sizing: realized vol (Yang-Zhang, 7d) vs next-24h forecasts from GARCH(1,1) and HAR."""
+    bars = [r[1:5] for r in snap.candles(symbol, 169)]
+    closes = _closes(snap, symbol, 1441, 500)
+    r = q.log_returns(closes)
+    yz = q.annualized_vol_pct(q.yang_zhang_var(bars))
+    cc = q.annualized_vol_pct(statistics.variance(r[-168:]))
+    g = q.annualized_vol_pct(q.garch_horizon_var(q.garch11_fit(r[-720:]), 24) / 24)
+    h = q.annualized_vol_pct(q.har_forecast_var(r, 24) / 24)
+    # Forecasts are close-to-close models, so compare them with close-to-close realized vol;
+    # mixing in the range-based estimator would bake its bias into the label.
+    return {
+        "yz_vol_pct": _r(yz), "cc_vol_pct": _r(cc), "garch_vol_pct": _r(g), "har_vol_pct": _r(h),
+        "forecast_ratio": _r(((g + h) / 2) / cc) if cc > 0 else 0.0,
+    }
+
+
+def regime_stats(snap: Snapshot, symbol: str) -> dict:
+    """Sleeve B gate: are 30 days of hourly returns trending, mean-reverting or a random walk?"""
+    r = q.log_returns(_closes(snap, symbol, 721, 400))
+    vr, z = q.variance_ratio(r, 24)
+    return {"vr_24": _r(vr), "vr_z": _r(z), "hurst": _r(q.hurst_rs(r))}
+
+
+def oi_check(snap: Snapshot, symbol: str) -> dict:
+    """Data integrity: open interest may not change by more than the volume traded (7 days, hourly)."""
+    rows = snap.oi(symbol, 169)
+    if len(rows) < 48:
+        raise ToolError("insufficient open-interest data")
+    oi, vol = [x[1] for x in rows], [x[2] for x in rows]
+    out = q.oi_volume_violations(oi, vol)
+    return {
+        "violation_frac": _r(out["violation_frac"]),
+        "max_excess_ratio": _r(out["max_excess_ratio"]),
+        "oi_change_7d_pct": _r((oi[-1] / oi[0] - 1) * 100),
+    }
+
+
 @dataclass(frozen=True)
 class ToolSpec:
     fn: Callable
@@ -81,6 +181,12 @@ REGISTRY = {
     "funding_stats": ToolSpec(funding_stats, "Annualized mean funding rate (percent) and share of positive periods over the last 21 funding periods."),
     "trend_stats": ToolSpec(trend_stats, "Return (percent) and z-score of the move over the last 168 hourly bars."),
     "vol_stats": ToolSpec(vol_stats, "24h vs 7d realized volatility and their ratio."),
+    "carry_stats": ToolSpec(carry_stats, "Funding carry net of round-trip costs, break-even periods, funding half-life and basis."),
+    "xvenue_stats": ToolSpec(xvenue_stats, "Hyperliquid vs Binance funding, annualized, and their spread."),
+    "liq_stats": ToolSpec(liq_stats, "Probability the short perp leg touches its liquidation price within 24h and 7d."),
+    "volfc_stats": ToolSpec(volfc_stats, "Realized vol (Yang-Zhang and close-to-close, 7d) vs GARCH(1,1) and HAR next-24h forecasts."),
+    "regime_stats": ToolSpec(regime_stats, "Variance ratio test and Hurst exponent on 30 days of hourly returns."),
+    "oi_check": ToolSpec(oi_check, "Checks open interest against traded volume for misreporting."),
 }
 
 

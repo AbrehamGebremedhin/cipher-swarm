@@ -50,43 +50,91 @@ def load_universe(path: Optional[str]) -> dict:
         return json.load(f)
 
 
-def build_snapshot(path: str, universe: dict, seed: int = 7, as_of: Optional[float] = None, hours: int = 720) -> str:
+SCHEMA = """
+CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE candles(symbol TEXT, ts INTEGER, o REAL, h REAL, l REAL, c REAL, v REAL, PRIMARY KEY(symbol, ts));
+CREATE TABLE funding(symbol TEXT, ts INTEGER, rate REAL, PRIMARY KEY(symbol, ts));
+CREATE TABLE funding_hl(symbol TEXT, ts INTEGER, rate REAL, PRIMARY KEY(symbol, ts));
+CREATE TABLE premium(symbol TEXT, ts INTEGER, premium REAL, PRIMARY KEY(symbol, ts));
+CREATE TABLE oi(symbol TEXT, ts INTEGER, oi REAL, volume REAL, PRIMARY KEY(symbol, ts));
+"""
+# candles: hourly OHLCV, ts = bar open time (s). funding: Binance 8h rate. funding_hl: Hyperliquid
+# hourly rate (absent = not listed). premium: hourly perp premium over index (fraction).
+# oi: hourly open interest at bar end and contracts traded during the bar.
+
+
+def build_snapshot(path: str, universe: dict, seed: int = 7, as_of: Optional[float] = None, hours: int = 1440,
+                   hl_unlisted_tiers: tuple = ("tier4",), oi_misreporters: int = 2) -> str:
+    """Synthetic snapshot with deliberately varied regimes so every label gets exercised:
+    per-symbol drift segments, autocorrelated returns on some symbols, a volatility burst at the end
+    on some, Hyperliquid listings missing for `hl_unlisted_tiers`, and `oi_misreporters` symbols whose
+    open interest jumps by more than traded volume (the misreporting pattern)."""
     as_of = float(int(as_of if as_of is not None else time.time()) // 3600 * 3600)
-    sid = hashlib.sha256(f"{seed}:{as_of}:{universe_digest(universe)}".encode()).hexdigest()[:12]
+    sid = hashlib.sha256(f"{seed}:{as_of}:{hours}:{universe_digest(universe)}".encode()).hexdigest()[:12]
     if os.path.exists(path):
         os.remove(path)
     db = sqlite3.connect(path)
-    db.executescript(
-        """CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT);
-           CREATE TABLE candles(symbol TEXT, ts INTEGER, o REAL, h REAL, l REAL, c REAL, v REAL, PRIMARY KEY(symbol, ts));
-           CREATE TABLE funding(symbol TEXT, ts INTEGER, rate REAL, PRIMARY KEY(symbol, ts));"""
-    )
-    symbols = trading_symbols(universe) + list(universe.get("training_only", []))
+    db.executescript(SCHEMA)
+    trading = trading_symbols(universe)
+    symbols = trading + list(universe.get("training_only", []))
+    unlisted = {s for t in hl_unlisted_tiers for s in universe["trading"].get(t, [])}
+    misreport = set(random.Random(f"{seed}:oi").sample(trading, min(oi_misreporters, len(trading))))
     for sym in symbols:
         rng = random.Random(f"{seed}:{sym}")
         price = rng.uniform(5, 800)
         vol = rng.uniform(0.003, 0.012)
+        phi = rng.choice([-0.15, 0.0, 0.0, 0.0, 0.25])
+        burst = rng.random() < 0.35
         seg = hours // 3
         drifts = [rng.choice([-0.0006, 0.0, 0.0006]) for _ in range(3)]
-        rows = []
+        rows, eps = [], 0.0
         for i in range(hours):
-            mu = drifts[min(2, i // seg)]
-            ret = rng.gauss(mu, vol * (1.6 if i >= hours - 24 and rng.random() < 0.4 else 1.0))
+            sd = vol * (2.2 if burst and i >= hours - 24 else 1.0)
+            eps = phi * eps + rng.gauss(0, sd)
+            ret = drifts[min(2, i // seg)] + eps
             o, c = price, price * math.exp(ret)
             h = max(o, c) * (1 + abs(rng.gauss(0, vol * 0.3)))
             l = min(o, c) * (1 - abs(rng.gauss(0, vol * 0.3)))
-            ts = int(as_of - (hours - i) * 3600)
-            rows.append((sym, ts, o, h, l, c, rng.uniform(1e3, 1e5)))
+            rows.append((sym, int(as_of - (hours - i) * 3600), o, h, l, c, rng.uniform(1e3, 1e5)))
             price = c
         db.executemany("INSERT INTO candles VALUES (?,?,?,?,?,?,?)", rows)
-        base = rng.choice([-0.00005, 0.00002, 0.0001, 0.00015])
+
+        base = rng.choice([-0.00005, 0.00002, 0.0001, 0.00015, 0.00025])
+        rho = rng.choice([0.6, 0.85, 0.95])
         x, frows = base, []
         for j in range(hours // 8):
-            x = base + 0.8 * (x - base) + rng.gauss(0, 0.00004)
+            x = base + rho * (x - base) + rng.gauss(0, 0.00004)
             frows.append((sym, int(as_of - (hours // 8 - j) * 8 * 3600), x))
         db.executemany("INSERT INTO funding VALUES (?,?,?)", frows)
+
+        if sym not in unlisted:
+            offset = rng.choice([-0.00004, 0.0, 0.0, 0.00006])  # per 8h equivalent
+            hrows, y = [], 0.0
+            for i in range(hours):
+                y = 0.7 * y + rng.gauss(0, 0.000004)
+                eight_h = frows[min(len(frows) - 1, i // 8)][2]
+                hrows.append((sym, int(as_of - (hours - i) * 3600), (eight_h + offset) / 8 + y))
+            db.executemany("INSERT INTO funding_hl VALUES (?,?,?)", hrows)
+
+        prows, z = [], 0.0
+        for i in range(hours):
+            z = 0.9 * z + rng.gauss(0, 0.0001)
+            prows.append((sym, int(as_of - (hours - i) * 3600), frows[min(len(frows) - 1, i // 8)][2] * 3 + z))
+        db.executemany("INSERT INTO premium VALUES (?,?,?)", prows)
+
+        orows, level = [], rng.uniform(1e5, 1e7)
+        for i in range(hours):
+            v = rng.uniform(0.002, 0.02) * level
+            d = rng.uniform(-0.6, 0.6) * v
+            if sym in misreport and rng.random() < 0.12:
+                d += rng.choice([-1, 1]) * v * rng.uniform(1.5, 4.0)
+            level = max(1.0, level + d)
+            orows.append((sym, int(as_of - (hours - i) * 3600), level, v))
+        db.executemany("INSERT INTO oi VALUES (?,?,?,?)", orows)
+
     db.executemany("INSERT INTO meta VALUES (?,?)", [
-        ("snapshot_id", sid), ("as_of", str(as_of)), ("synthetic", "1"), ("seed", str(seed)),
+        ("snapshot_id", sid), ("as_of", str(as_of)), ("source", "synthetic"), ("seed", str(seed)),
+        ("hours", str(hours)),
     ])
     db.commit()
     db.close()
@@ -111,6 +159,21 @@ class Snapshot:
     def funding(self, symbol: str, n: int) -> list[tuple]:
         rows = self._db.execute(
             "SELECT ts, rate FROM funding WHERE symbol=? ORDER BY ts DESC LIMIT ?", (symbol, n)).fetchall()
+        return rows[::-1]
+
+    def funding_hl(self, symbol: str, n: int) -> list[tuple]:
+        rows = self._db.execute(
+            "SELECT ts, rate FROM funding_hl WHERE symbol=? ORDER BY ts DESC LIMIT ?", (symbol, n)).fetchall()
+        return rows[::-1]
+
+    def premium(self, symbol: str, n: int) -> list[tuple]:
+        rows = self._db.execute(
+            "SELECT ts, premium FROM premium WHERE symbol=? ORDER BY ts DESC LIMIT ?", (symbol, n)).fetchall()
+        return rows[::-1]
+
+    def oi(self, symbol: str, n: int) -> list[tuple]:
+        rows = self._db.execute(
+            "SELECT ts, oi, volume FROM oi WHERE symbol=? ORDER BY ts DESC LIMIT ?", (symbol, n)).fetchall()
         return rows[::-1]
 
     def close(self):

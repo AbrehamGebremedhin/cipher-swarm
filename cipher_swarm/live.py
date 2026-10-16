@@ -1,0 +1,157 @@
+"""Live snapshot exporter: Binance USD-M futures + Hyperliquid public market data -> snapshot tables.
+
+STATUS: the parse/join layer is tested against API-shaped fixtures; the network path has
+NOT been run (the build sandbox has no network). Expect to fix small things on first live run.
+
+Public endpoints only, no API keys:
+  Binance  GET /fapi/v1/klines               hourly OHLCV (limit 1500)
+           GET /fapi/v1/fundingRate          8h funding history (limit 1000)
+           GET /fapi/v1/premiumIndexKlines   hourly premium index (limit 1500)
+           GET /futures/data/openInterestHist hourly OI; Binance only serves about the last 30 days,
+                                             so for longer history poll and keep your own copy
+  Hyperliquid POST /info {"type":"fundingHistory","coin":..,"startTime":..}  hourly funding
+
+Known gaps to check on first run: Hyperliquid coin names differ for some assets
+(e.g. kPEPE vs 1000PEPEUSDT) -> HL_COIN_OVERRIDES; a symbol missing on Hyperliquid is fine
+(xvenue becomes a missing cell, the brief is marked degraded).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sqlite3
+import time
+import urllib.parse
+import urllib.request
+from typing import Callable, Optional
+
+from .snapshot import SCHEMA, trading_symbols, universe_digest
+
+BINANCE = "https://fapi.binance.com"
+HYPERLIQUID = "https://api.hyperliquid.xyz/info"
+HOUR_MS = 3_600_000
+HL_COIN_OVERRIDES: dict[str, str] = {}
+
+Fetch = Callable[[str, Optional[dict]], object]  # (url, json_body or None) -> parsed JSON
+
+
+def http_fetch(url: str, body: Optional[dict] = None, timeout: float = 20.0, retries: int = 3) -> object:
+    data = json.dumps(body).encode() if body is not None else None
+    headers = {"Content-Type": "application/json"} if body is not None else {}
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(url, data=data, headers=headers, method="POST" if body is not None else "GET")
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read())
+        except Exception:
+            if attempt == retries - 1:
+                raise
+            time.sleep(1.5 * (attempt + 1))
+    raise RuntimeError("unreachable")
+
+
+def _q(path: str, **params) -> str:
+    return f"{BINANCE}{path}?{urllib.parse.urlencode(params)}"
+
+
+# ---------------------------------------------------------------- parsers (tested)
+def parse_klines(rows: list, now_ms: int) -> list[tuple]:
+    """-> [(open_ts_s, o, h, l, c, v)], closed bars only."""
+    out = []
+    for k in rows:
+        if int(k[6]) >= now_ms:  # still forming
+            continue
+        out.append((int(k[0]) // 1000, float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5])))
+    return out
+
+
+def parse_funding(rows: list) -> list[tuple]:
+    """-> [(ts_s, rate)], de-duplicated, sorted."""
+    seen = {int(r["fundingTime"]) // 1000: float(r["fundingRate"]) for r in rows}
+    return sorted(seen.items())
+
+
+def parse_premium(rows: list, now_ms: int) -> list[tuple]:
+    return [(ts, c) for ts, _, _, _, c, _ in parse_klines([r[:6] + [r[6]] for r in rows], now_ms)]
+
+
+def parse_oi(rows: list) -> list[tuple]:
+    """-> [(ts_s, open_interest)] where ts is the snapshot instant."""
+    return sorted({int(r["timestamp"]) // 1000: float(r["sumOpenInterest"]) for r in rows}.items())
+
+
+def join_oi_volume(oi: list[tuple], candles: list[tuple]) -> list[tuple]:
+    """OI sampled at instant T is the level at the end of the bar that opened at T - 1h.
+    -> [(bar_open_ts_s, oi_level, bar_volume)] for bars present in both."""
+    vol = {c[0]: c[5] for c in candles}
+    return [(ts - 3600, level, vol[ts - 3600]) for ts, level in oi if ts - 3600 in vol]
+
+
+def parse_hl_funding(rows: list) -> list[tuple]:
+    return sorted({int(r["time"]) // 1000: float(r["fundingRate"]) for r in rows}.items())
+
+
+# ---------------------------------------------------------------- fetchers
+def fetch_symbol(symbol: str, hours: int, now_ms: int, fetch: Fetch = http_fetch, pause: float = 0.15) -> dict:
+    start = now_ms - (hours + 2) * HOUR_MS
+    kl = fetch(_q("/fapi/v1/klines", symbol=symbol, interval="1h", startTime=start, limit=1500), None)
+    time.sleep(pause)
+    fr = fetch(_q("/fapi/v1/fundingRate", symbol=symbol, startTime=start, limit=1000), None)
+    time.sleep(pause)
+    pr = fetch(_q("/fapi/v1/premiumIndexKlines", symbol=symbol, interval="1h", startTime=start, limit=1500), None)
+    time.sleep(pause)
+    oi = fetch(_q("/futures/data/openInterestHist", symbol=symbol, period="1h", limit=500), None)
+    time.sleep(pause)
+    coin = HL_COIN_OVERRIDES.get(symbol, symbol.removesuffix("USDT"))
+    hl, cursor = [], start
+    for _ in range(20):  # paginate; each page is capped server-side
+        page = fetch(HYPERLIQUID, {"type": "fundingHistory", "coin": coin, "startTime": cursor})
+        if not isinstance(page, list) or not page:
+            break
+        hl += page
+        last = max(int(r["time"]) for r in page)
+        if last <= cursor or last >= now_ms - HOUR_MS:
+            break
+        cursor = last + 1
+        time.sleep(pause)
+    candles = parse_klines(kl, now_ms)[-hours:]
+    return {
+        "candles": candles,
+        "funding": parse_funding(fr),
+        "premium": parse_premium(pr, now_ms)[-hours:],
+        "oi": join_oi_volume(parse_oi(oi), candles),
+        "funding_hl": parse_hl_funding(hl),
+    }
+
+
+def export_snapshot(path: str, universe: dict, hours: int = 1440, fetch: Fetch = http_fetch,
+                    now_ms: Optional[int] = None, pause: float = 0.15) -> str:
+    """Fetch every trading symbol and write a snapshot atomically. Training-only symbols are not
+    exported: the swarm never researches them."""
+    now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
+    as_of = float((now_ms // HOUR_MS) * 3600)
+    tmp = path + ".tmp"
+    if os.path.exists(tmp):
+        os.remove(tmp)
+    db = sqlite3.connect(tmp)
+    db.executescript(SCHEMA)
+    counts = {}
+    for sym in trading_symbols(universe):
+        d = fetch_symbol(sym, hours, now_ms, fetch, pause)
+        db.executemany("INSERT INTO candles VALUES (?,?,?,?,?,?,?)", [(sym, *c) for c in d["candles"]])
+        db.executemany("INSERT INTO funding VALUES (?,?,?)", [(sym, *r) for r in d["funding"]])
+        db.executemany("INSERT INTO premium VALUES (?,?,?)", [(sym, *r) for r in d["premium"]])
+        db.executemany("INSERT INTO oi VALUES (?,?,?,?)", [(sym, *r) for r in d["oi"]])
+        db.executemany("INSERT INTO funding_hl VALUES (?,?,?)", [(sym, *r) for r in d["funding_hl"]])
+        counts[sym] = {k: len(v) for k, v in d.items()}
+    blob = json.dumps(counts, sort_keys=True)
+    sid = hashlib.sha256(f"live:{as_of}:{universe_digest(universe)}:{blob}".encode()).hexdigest()[:12]
+    db.executemany("INSERT INTO meta VALUES (?,?)", [
+        ("snapshot_id", sid), ("as_of", str(as_of)), ("source", "live"), ("hours", str(hours)),
+        ("counts", blob),
+    ])
+    db.commit()
+    db.close()
+    os.replace(tmp, path)
+    return sid

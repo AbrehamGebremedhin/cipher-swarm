@@ -113,6 +113,25 @@ class E2E(unittest.TestCase):
         self.assertEqual(len(store.tasks("mismatch")), 1)  # nothing was spawned
         self.assertIsNone(get_brief(store, "mismatch"))
 
+    def test_all_topics_with_missing_venue_data(self):
+        """Nine topics, one symbol not listed on Hyperliquid: its xvenue cell is reported missing
+        (degraded brief), its tool error is not retried, and every other cell is exact."""
+        from cipher_swarm.rules import TOPICS as ALL
+        syms = ["BTCUSDT", "ETHUSDT", DEFAULT_UNIVERSE["trading"]["tier4"][0]]
+        db = os.path.join(self.dir.name, "all.db")
+        store = Store(db)
+        submit_run(store, "all", syms, ALL)
+        run_swarm(db, "all", 3, self.snap_path, env_extra={"SWARM_MOCK": json.dumps({"latency_s": 0.01})},
+                  lease_s=5, timeout_s=180)
+        brief = get_brief(store, "all")
+        ref = reference_brief(self.snap, DEFAULT_UNIVERSE, syms, list(ALL))
+        self.assertEqual(brief["digest"], ref["digest"])
+        self.assertTrue(brief["degraded"])
+        self.assertEqual(brief["coverage"]["missing"], [f"{syms[2]}:xvenue"])
+        dead = [t for t in store.tasks("all", "research") if t["status"] == "dead"]
+        self.assertTrue(dead and all(t["attempts"] == 1 and "tool error" in t["error"] for t in dead))
+        accept_brief(brief, DEFAULT_UNIVERSE, now=self.snap.as_of + 60)
+
     def test_replay_of_a_faulty_crashy_run_reproduces_the_brief(self):
         db, store, _ = self.go("rp", mock={"hallucinate_p": 0.3, "malformed_p": 0.2, "seed": 4},
                                env={"SWARM_CRASH_P": "0.3"})
