@@ -38,10 +38,12 @@ def rvkey(m: str, t: str, stage: int) -> str:
     return f"riskver:{m}:{t}:a{stage}"
 
 
-def plan_children() -> list[dict]:
+def plan_children(stability_keys=()) -> list[dict]:
     kids, deps_report = [], ["synth"]
     for m in ALLOC_METHODS:
-        kids.append({"idem_key": akey(m), "role": "allocate", "payload": {"method": m}, "deps": ["synth"], "priority": 3})
+        kids.append({"idem_key": akey(m), "role": "allocate", "payload": {"method": m},
+                     "deps": ["synth", *stability_keys], "dep_policy": "all_terminal" if stability_keys else "all_done",
+                     "priority": 3})
         deps_report.append(akey(m))
         for t in RISK_TOPICS:
             p = {"method": m, "topic": t}
@@ -105,8 +107,9 @@ def allocate(claim, ctx):
     synth = claim.deps["synth"]
     if synth["status"] != "done" or not synth["result"].get("brief"):
         raise r.TaskFailure("no verified brief to allocate from", retryable=False)
+    from .stability import collect
     try:
-        prop = al.propose(claim.payload["method"], synth["result"]["brief"], ctx.snap)
+        prop = al.propose(claim.payload["method"], synth["result"]["brief"], ctx.snap, stability=collect(claim.deps) or None)
     except al.AllocationError as e:
         raise r.TaskFailure(str(e), retryable=False)
     return r.Outcome({"proposal": prop})
@@ -214,9 +217,9 @@ def alloc_report(claim, ctx):
 HANDLERS = {"allocate": allocate, "riskres": riskres, "riskver": riskver, "alloc_report": alloc_report}
 
 
-def reference_report(brief: dict, universe: dict, snap: Snapshot) -> dict:
+def reference_report(brief: dict, universe: dict, snap: Snapshot, stability=None) -> dict:
     """Ground truth: the report a perfect swarm would produce from this brief."""
-    props = {m: al.propose(m, brief, snap) for m in ALLOC_METHODS}
+    props = {m: al.propose(m, brief, snap, stability=stability) for m in ALLOC_METHODS}
     risk = {m: {t: {"metrics": (x := al.RISK_FUNCS[t](p, snap)), "label": RISK_LABELERS[t](x)} for t in RISK_TOPICS}
             for m, p in props.items()}
     return al.build_report(brief, universe, props, risk)

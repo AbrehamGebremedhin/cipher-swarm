@@ -51,6 +51,10 @@ def main(argv=None) -> int:
     p.add_argument("--route", choices=["uncertain", "all", "none"], default="uncertain",
                    help="when AI forecasters are consulted: only on uncertain questions (default), always, never")
     p.add_argument("--topics", default="all", help="comma list of research topics or 'all'")
+    p.add_argument("--stability", action="store_true",
+                   help="resample recent data to score how robust each label is; fragile labels get defended first")
+    p.add_argument("--models", default=None,
+                   help="model pool, comma list: mock:NAME?h=..&b=..&n=.., deepseek[:MODEL], ollama:MODEL[@URL]")
     p.add_argument("--llm", choices=["mock", "deepseek"], default=None,
                    help="model behind the agents (default: SWARM_LLM env, else mock)")
 
@@ -96,6 +100,12 @@ def main(argv=None) -> int:
 
     p = sub.add_parser("scores", help="track records: forecast accuracy, calibration, agent reputations")
     p.add_argument("--scores", required=True)
+
+    p = sub.add_parser("reputation", help="per-agent reputation; --publish commits a snapshot to the ledger")
+    p.add_argument("--scores", required=True)
+    p.add_argument("--publish", default=None, help="ledger spec, e.g. local:/x/ledger.db or hedera:testnet")
+    p.add_argument("--topic", default=None, help="ledger topic (default: SWARM_LEDGER_TOPIC, else a new topic)")
+    p.add_argument("--out", default=None)
 
     p = sub.add_parser("walkforward", help="forecast at past cut-offs of one long snapshot and score them")
     p.add_argument("--snapshot", required=True)
@@ -143,10 +153,14 @@ def main(argv=None) -> int:
             print(f"unknown topics {bad}; choose from {list(TOPICS)}", file=sys.stderr)
             return 2
         submit_run(store, rid, syms, topics, token_cap=a.token_cap, allocate=not a.no_allocate, ledger=bool(ledger_spec),
-                   forecast=not a.no_forecast)
+                   forecast=not a.no_forecast, stability=a.stability, cutoff=cutoff)
+        if a.models:
+            from .llm import parse_model
+            [parse_model(x.strip()) for x in a.models.split(",") if x.strip()]  # fail fast on a bad spec
         from .scoreboard import Scoreboard
         Scoreboard(scores).close()  # create it so workers can read weights and the conformal offset
-        env_extra = {"SWARM_SCOREBOARD": scores, "SWARM_ROUTE": a.route, **({"SWARM_LLM": a.llm} if a.llm else {})}
+        env_extra = {"SWARM_SCOREBOARD": scores, "SWARM_ROUTE": a.route, **({"SWARM_LLM": a.llm} if a.llm else {}),
+                     **({"SWARM_MODELS": a.models} if a.models else {})}
         stats = run_swarm(a.db, rid, a.workers, a.snapshot, a.universe, timeout_s=3600,
                           ledger_spec=ledger_spec, ledger_env=ledger_env, env_extra=env_extra, cutoff=cutoff)
         brief = get_brief(store, rid)
@@ -201,6 +215,19 @@ def main(argv=None) -> int:
         b = Scoreboard(a.scores)
         print(json.dumps(b.report(), indent=2))
         b.close()
+    elif a.cmd == "reputation":
+        from .scoreboard import Scoreboard, publish_reputation
+        b = Scoreboard(a.scores)
+        doc = b.reputation()
+        b.close()
+        if a.out:
+            write_brief(doc, a.out)
+        if a.publish:
+            from .ledger import make_ledger
+            led = make_ledger(a.publish, write=True)
+            topic = a.topic or os.environ.get("SWARM_LEDGER_TOPIC") or led.create_topic("cipher_swarm reputation")
+            doc["published"] = publish_reputation(doc, led, topic)
+        print(json.dumps(doc, indent=2))
     elif a.cmd == "walkforward":
         from . import walkforward as W
         from .scoreboard import Scoreboard

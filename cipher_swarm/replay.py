@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import os
 
-from .llm import ReplayLLM
+from .llm import ReplayPool
 from .runtime import get_allocation, get_brief, submit_run
 from .store import Store
 from .worker import Worker
@@ -24,7 +24,7 @@ def load_recording(store: Store, run_id: str) -> dict:
     for e in store.events(run_id, ["llm_call"]):
         d = e["data"]
         if done.get(d["idem_key"]) == d["attempt"]:
-            rec[(d["idem_key"], d["idx"])] = d["response"]
+            rec[(d["idem_key"], d.get("agent", "unknown"), d["idx"])] = d["response"]
     return rec
 
 
@@ -32,14 +32,17 @@ def replay_run(src_db: str, run_id: str, snapshot_path: str, universe: dict, wor
     src = Store(src_db)
     rec = load_recording(src, run_id)
     meta = [t for t in src.tasks(run_id, "plan")][0]["payload"]
+    meta_run = {"cutoff": meta.get("cutoff")}
     db = os.path.join(workdir, f"replay-{run_id}.db")
     for suffix in ("", "-wal", "-shm"):
         if os.path.exists(db + suffix):
             os.remove(db + suffix)
     dst = Store(db)
     rid = f"replay-{run_id}"
-    submit_run(dst, rid, meta["symbols"], meta["topics"], allocate=meta.get("allocate", True))
-    Worker(db, "replayer", rid, snapshot_path, universe, llm_factory=lambda: ReplayLLM(rec), lease_s=60).run()
+    submit_run(dst, rid, meta["symbols"], meta["topics"], allocate=meta.get("allocate", True),
+               forecast=meta.get("forecast", False), stability=meta.get("stability", False), cutoff=meta.get("cutoff"))
+    Worker(db, "replayer", rid, snapshot_path, universe, pool=ReplayPool(rec), lease_s=60,
+           cutoff=meta_run.get("cutoff")).run()
     a, b = get_brief(src, run_id), get_brief(dst, rid)
     src_res = {t["idem_key"]: t["result"] for r in ("research", "riskres") for t in src.tasks(run_id, r) if t["status"] == "done"}
     dst_res = {t["idem_key"]: t["result"] for r in ("research", "riskres") for t in dst.tasks(rid, r) if t["status"] == "done"}

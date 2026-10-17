@@ -354,3 +354,17 @@ def conformal_quantile(scores: Sequence[float], alpha: float) -> float:
     s = sorted(scores)
     k = math.ceil((len(s) + 1) * (1 - alpha))
     return s[k - 1] if 1 <= k <= len(s) else float("inf")
+
+
+# ---------------------------------------------------------------- resampling
+def stationary_bootstrap(n: int, mean_block: float, rng) -> list[int]:
+    """Politis-Romano stationary bootstrap: indices built from blocks of geometric length (mean
+    `mean_block`) starting at random points, wrapping around. Keeps short-range dependence."""
+    if n <= 0:
+        return []
+    p = 1.0 / max(1.0, mean_block)
+    out, i = [], rng.randrange(n)
+    while len(out) < n:
+        out.append(i)
+        i = rng.randrange(n) if rng.random() < p else (i + 1) % n
+    return out

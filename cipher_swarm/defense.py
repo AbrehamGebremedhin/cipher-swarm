@@ -25,6 +25,8 @@ changes a number in the brief.
 from __future__ import annotations
 
 import json
+import math
+from typing import Optional
 
 from . import ledger as L
 from .agent import AgentError, run_agent
@@ -47,31 +49,50 @@ def ck(cell: str, what: str) -> str:
     return f"{what}:{cell}"
 
 
-def plan_children(allocate: bool, forecast: bool = False) -> list:
+def plan_children(allocate: bool, forecast: bool = False, stability_keys=()) -> list:
     deps = ["synth"] + (["alloc_report"] if allocate else [])
     return [
         {"idem_key": "anchor:research", "role": "anchor", "payload": {"kind": "research"}, "deps": deps,
          "dep_policy": "all_terminal", "priority": 6},
-        {"idem_key": "defense_plan", "role": "defense_plan", "payload": {"forecast": forecast}, "deps": deps + ["anchor:research"],
+        {"idem_key": "defense_plan", "role": "defense_plan", "payload": {"forecast": forecast},
+         "deps": deps + ["anchor:research", *stability_keys],
          "dep_policy": "all_terminal", "priority": 6},
     ]
 
 
 # ---------------------------------------------------------------- selection
-def cells_to_defend(brief: dict, report) -> list[str]:
-    """Cells the allocation's eligibility depended on, for every coin any proposal funds."""
+def rank_cells(brief: dict, report, stability: Optional[dict] = None, budget: Optional[int] = None) -> list[dict]:
+    """Candidate cells (those the funded coins' eligibility relied on), each with a priority:
+    money at stake x (closeness to a label threshold + instability). The top `budget` get challenged:
+    spend the defense round where a label is most likely to be wrong and matters most."""
+    from .rules import DEFENSE, LABEL_MARGIN
     if not report:
         return []
-    funded: dict = {}
+    budget = budget if budget is not None else DEFENSE["budget"]
+    funded, weight = {}, {}
     for p in report["proposals"].values():
         for sym, w in p["weights"].items():
             funded[sym] = w["sleeve"]
-    cells = []
+            weight[sym] = max(weight.get(sym, 0.0), w["weight"])
+    rows = []
     for sym in sorted(funded):
         for t in (A_TOPICS if funded[sym] == "A" else B_TOPICS):
-            if t in brief["symbols"].get(sym, {}):
-                cells.append(f"{sym}:{t}")
-    return cells[:MAX_CELLS]
+            cell = brief["symbols"].get(sym, {}).get(t)
+            if not cell:
+                continue
+            margin = round(LABEL_MARGIN[t](cell["metrics"]), 4)
+            stab = ((stability or {}).get(sym, {}).get(t) or {}).get("stability")
+            risk = math.exp(-margin) + (1 - stab if stab is not None else 0.0)
+            rows.append({"cell": f"{sym}:{t}", "weight": weight[sym], "margin": margin, "stability": stab,
+                         "priority": round(weight[sym] * risk, 6)})
+    rows.sort(key=lambda r: (-r["priority"], r["cell"]))
+    for i, r in enumerate(rows):
+        r["selected"] = i < min(budget, MAX_CELLS)
+    return rows
+
+
+def cells_to_defend(brief: dict, report, stability: Optional[dict] = None) -> list[str]:
+    return [r["cell"] for r in rank_cells(brief, report, stability) if r["selected"]]
 
 
 def defense_plan(claim, ctx):
@@ -81,7 +102,10 @@ def defense_plan(claim, ctx):
     rep_dep = claim.deps.get("alloc_report")
     report = rep_dep["result"]["report"] if rep_dep and rep_dep["status"] == "done" else None
     anchored = claim.deps["anchor:research"]["status"] == "done"
-    cells = cells_to_defend(brief, report) if (brief and anchored) else []
+    from .stability import collect
+    stab = collect(claim.deps) or None
+    ranking = rank_cells(brief, report, stab) if (brief and anchored) else []
+    cells = [r["cell"] for r in ranking if r["selected"]]
     kids, judges = [], []
     for c in cells:
         kids += [
@@ -92,7 +116,7 @@ def defense_plan(claim, ctx):
         ]
         judges.append(ck(c, "judge"))
     kids.append({"idem_key": "defense_report", "role": "defense_report",
-                 "payload": {"cells": cells, "skipped_reason": None if cells else
+                 "payload": {"cells": cells, "selection": ranking, "skipped_reason": None if cells else
                              ("research anchor failed" if not anchored else "nothing funded to defend")},
                  "deps": judges, "dep_policy": "all_terminal", "priority": 9})
     final_deps = ["defense_report", "synth"] + (["alloc_report"] if rep_dep else []) + \
@@ -341,7 +365,8 @@ def defense_report(claim, ctx):
     doc = {"schema_version": 1, "authority": "research_only", "run_id": claim.run_id,
            "brief_digest": brief["digest"] if brief else None, "alloc_digest": alloc["digest"] if alloc else None,
            "research_anchor": L.anchor_ref(research_anchor[0]) if research_anchor else None,
-           "skipped_reason": claim.payload.get("skipped_reason"), "summary": summary, "cells": cells}
+           "skipped_reason": claim.payload.get("skipped_reason"), "summary": summary, "cells": cells,
+           "selection": claim.payload.get("selection", [])}
     doc["digest"] = L.hashlib.sha256(L.canonical(doc)).hexdigest()
     return r.Outcome({"report": doc})
 

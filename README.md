@@ -154,6 +154,34 @@ Walk-forward on 150 synthetic days, 12 coins, 1,344 forecasts:
 
 80% volatility ranges covered 78.3% of outcomes. The synthetic generator has persistent funding and near-random-walk prices, so these results only show the scoring works; they say nothing about real markets.
 
+### Batch 2: spending effort where labels are shaky
+
+**Label stability (`--stability`).** One `stability:SYM` agent per coin rebuilds the last 30 days 40 times with a stationary bootstrap (random blocks, average 24h). Each rebuilt hour keeps its own gap, body and wicks, so the candles stay valid. Funding and premium are resampled the same way. A label's stability is the share of rebuilds that give the same label.
+
+Labels that compare a recent stretch with an older one would be wiped out by mixing the two. For those (trend over the last week; last-day vs last-week volatility), each stretch is resampled only from its own hours. That makes stability the bootstrap of the statistic itself.
+
+On synthetic data, labels close to a threshold scored about 0.45–0.65 and labels far from one scored 0.95–1.0. `rules.STABILITY["min_for_allocation"]` (0 by default, so report only) can make fragile labels exclude a coin from allocation.
+
+**Ranked defense.** The defense round no longer challenges every funded cell in a fixed order. Each candidate cell gets a priority: `weight × (exp(−margin) + (1 − stability))`. Here `margin` is the distance to the nearest label threshold, in units set per topic in `rules.LABEL_MARGIN`. The top `rules.DEFENSE["budget"]` cells (12) are challenged. The full ranking goes into the defense report as `selection`.
+
+**Model pool (`--models`).** For example: `--models "deepseek,ollama:qwen3:8b,mock:sharp?b=0&n=0.05"`.
+- Forecast tasks ask every model.
+- A challenger is always a different model from the one that did the research it attacks.
+- Every other task picks one model with odds proportional to its verifier pass rate to the 4th power, with 15% uniform exploration.
+- Picks are seeded by task and attempt, so a pool run replays exactly.
+
+**Reputation.**
+- `reputation --scores scores.db` shows, per model, the pass rate, defense success, forecast Brier score and both weights.
+- `--publish local:ledger.db` (or `hedera:testnet`) commits the table's digest and a compact summary to the ledger.
+- The command runs as the operator, outside the swarm, so no worker gains write access.
+
+```bash
+python -m cipher_swarm run ... --stability --models "mock:a,mock:b?h=0.3" --defense-out d.json
+python -m cipher_swarm reputation --scores scores.db --publish local:ledger.db
+```
+
+Caveat: until a model has a few dozen scored claims, its weights stay close to the prior. With little history, the pool mostly explores.
+
 ## Ledger (Hedera) and the defense round
 
 **What goes on chain.** Every event the swarm records (task claimed, tool call, model call and response, completion, failure, retry) is hash-chained per run in the local store: `h = sha256(prev_h || event)`. The dedicated anchor worker posts small messages to a Hedera Consensus Service topic:

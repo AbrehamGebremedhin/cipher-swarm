@@ -46,6 +46,7 @@ class Ctx:
     universe: dict
     cancel: threading.Event
     ledger: object = None
+    llm_pool: list = None
 
 
 def cell_key(sym: str, topic: str) -> str:
@@ -89,15 +90,21 @@ def plan(claim: Claim, ctx: Ctx) -> Outcome:
     cells = [[s, t] for s in symbols for t in topics]
     children.append({"idem_key": "synth", "role": "synth", "payload": {"cells": cells}, "deps": vkeys,
                      "dep_policy": "all_terminal", "priority": 2})
+    stab_keys = []
+    if claim.payload.get("stability", False):
+        from .stability import plan_children as stability_children
+        stab = stability_children(symbols)
+        children += stab
+        stab_keys = [c["idem_key"] for c in stab]
     if claim.payload.get("allocate", True):
         from .alloc_roles import plan_children
-        children += plan_children()
+        children += plan_children(stab_keys)
     if claim.payload.get("forecast", False):
         from .forecast_roles import plan_children as forecast_children
         children += forecast_children(symbols, claim.payload.get("qtypes"))
     if claim.payload.get("ledger", False):
         from .defense import plan_children as defense_children
-        children += defense_children(claim.payload.get("allocate", True), claim.payload.get("forecast", False))
+        children += defense_children(claim.payload.get("allocate", True), claim.payload.get("forecast", False), stab_keys)
     return Outcome({"cells": len(cells)}, children)
 
 
@@ -237,8 +244,10 @@ from .defense import HANDLERS as _DEFENSE_HANDLERS  # noqa: E402  (ledger anchor
 HANDLERS.update(_DEFENSE_HANDLERS)
 from .forecast_roles import HANDLERS as _FORECAST_HANDLERS  # noqa: E402  (scored forecasts)
 HANDLERS.update(_FORECAST_HANDLERS)
+from .stability import HANDLERS as _STABILITY_HANDLERS  # noqa: E402  (label stability by resampling)
+HANDLERS.update(_STABILITY_HANDLERS)
 # Ordinary workers never claim `anchor`: only the dedicated anchor worker holds ledger write access.
-WORKER_ROLES = [r for r in HANDLERS if r != "anchor"]
+WORKER_ROLES = [r for r in HANDLERS if r != "anchor"]  # noqa: E305
 
 
 def handle(claim: Claim, ctx: Ctx) -> Outcome:

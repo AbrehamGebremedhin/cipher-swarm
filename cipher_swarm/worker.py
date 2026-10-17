@@ -18,7 +18,7 @@ from typing import Callable, Optional
 from . import roles
 from .guards import BudgetExceeded, Cancelled, Killed, LoopDetected, TaskBudget, Unrecoverable
 from .ledger import ledger_from_env
-from .llm import GuardedLLM, make_llm
+from .llm import GuardedLLM, SinglePool, make_llm, make_pool
 from .snapshot import Snapshot, load_universe
 from .store import Claim, StaleLease, Store
 
@@ -41,7 +41,7 @@ class Worker:
     def __init__(self, db: str, worker_id: str, run_id: str, snapshot_path: str, universe: dict,
                  llm_factory: Callable[[], object] = make_llm, lease_s: float = 10.0, poll_s: float = 0.05,
                  budget: Optional[TaskBudget] = None, roles_filter: Optional[list] = None, ledger=None,
-                 cutoff: Optional[float] = None):
+                 cutoff: Optional[float] = None, pool=None):
         self.store = Store(db)
         self.roles_filter = roles_filter
         self.ledger = ledger if ledger is not None else ledger_from_env()
@@ -49,6 +49,7 @@ class Worker:
         self.snap = Snapshot(snapshot_path, cutoff=cutoff)
         self.universe = universe
         self.llm_factory = llm_factory
+        self.pool = pool or (make_pool() if llm_factory is make_llm else SinglePool(llm_factory))
         self.lease_s, self.poll_s = lease_s, poll_s
         self.budget = budget or TaskBudget()
 
@@ -75,12 +76,12 @@ class Worker:
     def _execute(self, claim: Claim):
         cancel, stop = threading.Event(), threading.Event()
         threading.Thread(target=self._heartbeat, args=(claim, cancel, stop), daemon=True).start()
-        llm = self.llm_factory()
+        llms = self.pool.select(claim, self.store)
         p = float(os.environ.get("SWARM_CRASH_P", "0") or 0)
         if p > 0:
-            llm = CrashLLM(llm, p)
-        guarded = GuardedLLM(llm, self.store, claim, self.id, self.budget, cancel)
-        ctx = roles.Ctx(self.store, claim, self.id, guarded, self.snap, self.universe, cancel, self.ledger)
+            llms = [CrashLLM(x, p) for x in llms]
+        guarded = [GuardedLLM(x, self.store, claim, self.id, self.budget, cancel) for x in llms]
+        ctx = roles.Ctx(self.store, claim, self.id, guarded[0], self.snap, self.universe, cancel, self.ledger, guarded)
         try:
             out = roles.handle(claim, ctx)
             self.store.complete(claim.task_id, self.id, claim.fence, out.result, out.children)

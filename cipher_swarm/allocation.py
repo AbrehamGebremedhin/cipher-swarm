@@ -48,20 +48,32 @@ def _cell(brief: dict, sym: str, topic: str) -> Optional[dict]:
     return brief["symbols"].get(sym, {}).get(topic)
 
 
-def eligible(brief: dict) -> dict:
-    """Pick candidates from verified cells only. A missing cell means not eligible."""
+def _stable(stability, sym, topics) -> bool:
+    from .rules import STABILITY
+    need = STABILITY["min_for_allocation"]
+    if not stability or need <= 0:
+        return True
+    cells = stability.get(sym, {})
+    return all(cells.get(t, {}).get("stability") is None or cells[t]["stability"] >= need for t in topics)
+
+
+def eligible(brief: dict, stability: Optional[dict] = None) -> dict:
+    """Pick candidates from verified cells only. A missing cell means not eligible.
+    With STABILITY['min_for_allocation'] > 0, labels that resampling shows to be fragile also exclude a coin."""
     a, b = [], []
     for sym in sorted(brief["symbols"]):
         carry, liq, oi = _cell(brief, sym, "carry"), _cell(brief, sym, "liq"), _cell(brief, sym, "oi_check")
         if (carry and liq and oi and carry["label"] in ("harvest", "marginal")
-                and carry["metrics"]["net_apr_pct"] > 0 and liq["label"] != "unsafe" and oi["label"] != "unreliable"):
+                and carry["metrics"]["net_apr_pct"] > 0 and liq["label"] != "unsafe" and oi["label"] != "unreliable"
+                and _stable(stability, sym, ("carry", "liq"))):
             a.append(sym)
     for sym in sorted(brief["symbols"]):
         if sym in a:
             continue  # one sleeve per coin
         trend, reg, vfc, oi = (_cell(brief, sym, t) for t in ("trend", "regime", "volfc", "oi_check"))
         if (trend and reg and vfc and oi and trend["label"] in ("trend_up", "trend_down")
-                and reg["label"] != "mean_reverting" and oi["label"] != "unreliable"):
+                and reg["label"] != "mean_reverting" and oi["label"] != "unreliable"
+                and _stable(stability, sym, ("trend", "regime"))):
             b.append((sym, 1 if trend["label"] == "trend_up" else -1))
     return {"A": a, "B": b}
 
@@ -168,10 +180,10 @@ def _sleeve_weights(method: str, names: list[str], series: dict, budget: float, 
     return [budget * x / tot for x in raw]
 
 
-def propose(method: str, brief: dict, snap: Snapshot) -> dict:
+def propose(method: str, brief: dict, snap: Snapshot, stability: Optional[dict] = None) -> dict:
     if method not in ALLOC_METHODS:
         raise AllocationError(f"unknown method {method}")
-    elig = eligible(brief)
+    elig = eligible(brief, stability)
     series = streams(snap, elig)
     weights = {}
     for sleeve in ("A", "B"):

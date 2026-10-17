@@ -248,3 +248,36 @@ PERTURBATIONS = {
     "regime": {"q_": [12, 48]},
     "oi_check": {"window": [72, 336]},
 }
+
+
+# ---- label margins: how far a cell sits from flipping its label (in threshold units) -----------
+def _near(v, thresholds, scale):
+    return min(abs(v - t) for t in thresholds) / scale
+
+
+def _margin_liq(m):
+    p = max(m["touch_prob_168h"], m["touch_prob_168h_fat"], 1e-6)
+    import math
+    return min(abs(math.log10(p / t)) for t in (T["liq_safe_p168"], T["liq_caution_p168"]))
+
+
+LABEL_MARGIN = {
+    "funding": lambda m: min(_near(m["annualized_pct"], (0.0, T["funding_candidate_apr_pct"]), 8.0),
+                             _near(m["positive_frac"], (T["funding_avoid_pos_frac"], T["funding_candidate_pos_frac"]), 0.3)),
+    "carry": lambda m: min(_near(m["net_apr_pct"], (0.0, T["carry_harvest_net_apr_pct"]), 8.0),
+                           _near(m["half_life_h"], (T["carry_min_half_life_h"],), 72.0)),
+    "xvenue": lambda m: _near(m["spread_apr_pct"], (-T["xvenue_spread_apr_pct"], T["xvenue_spread_apr_pct"]), 5.0),
+    "liq": _margin_liq,
+    "oi_check": lambda m: 1.0 if m["violation_frac"] == 0 else _near(m["violation_frac"], (T["oi_suspect_frac"],), T["oi_suspect_frac"]),
+    "trend": lambda m: _near(m["z"], (-T["trend_z"], T["trend_z"]), 1.0),
+    "vol": lambda m: _near(m["vol_ratio"], (T["vol_contract"], T["vol_expand"]), 0.5),
+    "volfc": lambda m: _near(m["forecast_ratio"], (T["volfc_falling"], T["volfc_rising"]), 0.3),
+    "regime": lambda m: _near(m["vr_z"], (-T["regime_z"], T["regime_z"]), 2.0),
+}
+
+# topics whose stability is measured by resampling (volfc is left out: one GARCH fit per resample is too slow)
+STABILITY = {"topics": ("funding", "carry", "xvenue", "liq", "trend", "vol", "regime"), "resamples": 40,
+             "window_h": 720, "mean_block_h": 24, "min_for_allocation": 0.0,
+             # contrast labels: resample each stretch only from itself (newest segment first, hours)
+             "segments": {"trend": (168,), "vol": (24, 144)}}
+DEFENSE = {"budget": 12}

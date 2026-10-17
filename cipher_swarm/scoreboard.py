@@ -7,6 +7,7 @@ verdicts, forecast Brier scores) accumulate here and feed reputation weights.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import sqlite3
@@ -147,8 +148,42 @@ class Scoreboard:
                                      "rm_offset": round(self.rm_offset(), 4)}}
         return out
 
+    def reputation(self) -> dict:
+        """Per-agent reputation from everything the scoreboard has seen: verifier pass rate (Laplace-smoothed),
+        defense success, forecast Brier and the derived aggregation weight. `digest` commits to the whole table."""
+        rows = {}
+        for a in self.agents():
+            if a.startswith("interval:") or a == "ensemble":
+                continue
+            vn, vt = self.stat(a, "verified")
+            dn, dt = self.stat(a, "defense_ok")
+            bn, bt = self.stat(a, "brier")
+            rows[a] = {"claims": vn, "pass_rate": round(self.pass_rate(a), 4),
+                       "defenses": dn, "defense_ok_rate": round(dt / dn, 4) if dn else None,
+                       "forecasts": bn, "brier": round(bt / bn, 4) if bn else None,
+                       "forecast_weight": round(self.weight(a), 4),
+                       "selection_weight": round(self.pass_rate(a) ** 4, 4)}
+        doc = {"schema_version": 1, "authority": "research_only", "agents": rows}
+        doc["digest"] = hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        return doc
+
     def close(self):
         self.db.close()
+
+
+def publish_reputation(doc: dict, ledger, topic_id: str) -> dict:
+    """Commit a reputation snapshot to the ledger: the digest plus a compact per-agent summary (fits 1 KB)."""
+    from .ledger import MAX_MESSAGE, canonical
+    summary = {a: [r["pass_rate"], r["brier"]] for a, r in sorted(doc["agents"].items())}
+    msg = {"app": "cipher_swarm", "v": 1, "kind": "reputation", "digest": doc["digest"], "n": len(summary),
+           "ts": int(time.time()), "agents": summary}
+    body = canonical(msg)
+    if len(body) > MAX_MESSAGE:
+        msg.pop("agents")
+        body = canonical(msg)
+    ref = ledger.submit(topic_id, body)
+    return {"message": json.loads(body), "topic_id": ref["topic_id"], "hcs_seq": ref["sequence_number"],
+            "consensus_ts": ref["consensus_timestamp"]}
 
 
 def record_agent_claims(board: Scoreboard, store, run_id: str):

@@ -173,30 +173,43 @@ class MockLLM:
 
 # ---------------------------------------------------------------- replay
 class ReplayLLM:
-    """Serves recorded responses. `recording` maps (idem_key, call_idx) -> response dict."""
+    """Serves recorded responses. `recording` maps (idem_key, agent, call_idx) -> response dict."""
 
-    def __init__(self, recording: dict):
-        self.rec = recording
+    def __init__(self, recording: dict, agent: str = "unknown"):
+        self.rec, self.agent = recording, agent
 
     def complete(self, messages, tools, meta) -> LLMResponse:
-        key = (meta["idem_key"], meta["idx"])
+        key = (meta["idem_key"], self.agent, meta["idx"])
         if key not in self.rec:
             raise Unrecoverable(f"no recorded response for {key}")
         return LLMResponse.from_dict(self.rec[key])
 
 
+class ReplayPool:
+    """Replays the exact model choices of the original run, task by task."""
+
+    def __init__(self, recording: dict):
+        self.rec = recording
+        self.agents: dict = {}
+        for (key, agent, idx) in sorted(recording, key=lambda k: (k[0], k[2])):
+            self.agents.setdefault(key, [])
+            if agent not in self.agents[key]:
+                self.agents[key].append(agent)
+
+    def select(self, claim, store) -> list:
+        return [ReplayLLM(self.rec, a) for a in self.agents.get(claim.idem_key, ["unknown"])]
+
+
 # ---------------------------------------------------------------- DeepSeek (OpenAI-compatible)
-class DeepSeekLLM:
-    """Minimal client for DeepSeek's OpenAI-compatible chat API.
+class OpenAICompatLLM:
+    """Minimal client for OpenAI-compatible chat APIs (DeepSeek, Ollama, others).
     NOT exercised in this build: the sandbox has no network. Treat as a starting point."""
 
-    def __init__(self, model: Optional[str] = None, base_url: str = "https://api.deepseek.com", timeout: float = 120.0):
-        # As of Oct 2026 DeepSeek's pricing page lists `deepseek-flash` (V4.1-Flash) and `deepseek-v4-pro`;
-        # both support tool calls and default to thinking mode. Override with SWARM_DEEPSEEK_MODEL.
-        self.model = model or os.environ.get("SWARM_DEEPSEEK_MODEL", "deepseek-flash")
-        self.agent = f"deepseek:{self.model}"
-        self.url, self.timeout = base_url.rstrip("/") + "/chat/completions", timeout
-        self.key = os.environ["DEEPSEEK_API_KEY"]
+    def __init__(self, model: str, base_url: str, key: Optional[str] = None, agent_prefix: str = "openai",
+                 timeout: float = 120.0):
+        self.model, self.key, self.timeout = model, key, timeout
+        self.agent = f"{agent_prefix}:{model}"
+        self.url = base_url.rstrip("/") + "/chat/completions"
 
     def complete(self, messages, tools, meta) -> LLMResponse:
         wire = []
@@ -212,8 +225,10 @@ class DeepSeekLLM:
         body = {"model": self.model, "messages": wire, "temperature": 0}
         if tools:
             body["tools"] = tools
-        req = urllib.request.Request(self.url, json.dumps(body).encode(), {
-            "Content-Type": "application/json", "Authorization": f"Bearer {self.key}"})
+        headers = {"Content-Type": "application/json"}
+        if self.key:
+            headers["Authorization"] = f"Bearer {self.key}"
+        req = urllib.request.Request(self.url, json.dumps(body).encode(), headers)
         with urllib.request.urlopen(req, timeout=self.timeout) as r:
             data = json.loads(r.read())
         msg = data["choices"][0]["message"]
@@ -223,12 +238,107 @@ class DeepSeekLLM:
         return LLMResponse(msg.get("content"), calls, usage.get("total_tokens") or _est_tokens(wire, msg))
 
 
+class DeepSeekLLM(OpenAICompatLLM):
+    def __init__(self, model: Optional[str] = None, base_url: str = "https://api.deepseek.com", timeout: float = 120.0):
+        # As of Oct 2026 DeepSeek's pricing page lists `deepseek-flash` (V4.1-Flash) and `deepseek-v4-pro`;
+        # both support tool calls and default to thinking mode. Override with SWARM_DEEPSEEK_MODEL.
+        super().__init__(model or os.environ.get("SWARM_DEEPSEEK_MODEL", "deepseek-flash"), base_url,
+                         os.environ["DEEPSEEK_API_KEY"], "deepseek", timeout)
+
+
+class OllamaLLM(OpenAICompatLLM):
+    """A local model through Ollama's OpenAI-compatible endpoint (e.g. gemma on the RTX 4070 laptop)."""
+
+    def __init__(self, model: str, base_url: Optional[str] = None, timeout: float = 300.0):
+        super().__init__(model, base_url or os.environ.get("OLLAMA_URL", "http://localhost:11434/v1"), None, "ollama", timeout)
+
+
 def make_llm() -> object:
     """Worker-side factory driven by env, so the supervisor can configure faults."""
     kind = os.environ.get("SWARM_LLM", "mock")
     if kind == "deepseek":
         return DeepSeekLLM()
     return MockLLM(**json.loads(os.environ.get("SWARM_MOCK", "{}")))
+
+
+def parse_model(spec: str):
+    """'mock:NAME?h=0.3&b=0.05&n=0.08', 'deepseek[:MODEL]', 'ollama:MODEL[@URL]'."""
+    kind, _, rest = spec.partition(":")
+    if kind == "mock":
+        name, _, qs = rest.partition("?")
+        kw = json.loads(os.environ.get("SWARM_MOCK", "{}"))
+        keys = {"h": "hallucinate_p", "m": "malformed_p", "l": "loop_p", "b": "forecast_bias", "n": "forecast_noise"}
+        for pair in filter(None, qs.split("&")):
+            k, _, v = pair.partition("=")
+            kw[keys[k]] = float(v)
+        kw["name"] = f"mock:{name or 'default'}"
+        kw.setdefault("seed", 0)
+        kw["seed"] = f"{kw['seed']}:{name}"
+        return MockLLM(**kw)
+    if kind == "deepseek":
+        return DeepSeekLLM(rest or None)
+    if kind == "ollama":
+        model, _, url = rest.partition("@")
+        return OllamaLLM(model, url or None)
+    raise ValueError(f"unknown model spec {spec!r}")
+
+
+class SinglePool:
+    """One model for everything (the default, and what tests use)."""
+
+    def __init__(self, factory):
+        self.factory = factory
+
+    def select(self, claim, store) -> list:
+        return [self.factory()]
+
+
+class ModelPool:
+    """Several models. Forecasts ask all of them; a challenger gets a different model than the one that did
+    the research it challenges; every other task picks one model in proportion to its verifier pass rate
+    (to the 4th power), with some exploration. Choices are seeded by task and attempt, so they replay."""
+
+    def __init__(self, llms: list, scoreboard_path: Optional[str] = None, explore: float = 0.15):
+        self.llms, self.explore = llms, explore
+        self.board_path = scoreboard_path
+
+    def _pass_rates(self) -> dict:
+        if not self.board_path or not os.path.exists(self.board_path):
+            return {}
+        from .scoreboard import Scoreboard
+        b = Scoreboard(self.board_path)
+        try:
+            return {m.agent: b.pass_rate(m.agent) for m in self.llms}
+        finally:
+            b.close()
+
+    def select(self, claim, store) -> list:
+        if claim.role == "forecast":
+            return list(self.llms)
+        rng = random.Random(f"select:{claim.idem_key}:{claim.attempt}")
+        pool = list(self.llms)
+        if claim.role in ("challenge",) and len(pool) > 1:
+            sym, topic = claim.idem_key.split(":")[1:3]
+            used = {e["data"].get("agent") for e in store.events(claim.run_id, ["llm_call"])
+                    if e["data"].get("idem_key", "").startswith(f"research:{sym}:{topic}:")}
+            pool = [m for m in pool if m.agent not in used] or pool
+        if len(pool) == 1 or rng.random() < self.explore:
+            return [pool[rng.randrange(len(pool))]]
+        rates = self._pass_rates()
+        weights = [rates.get(m.agent, 0.5) ** 4 for m in pool]
+        x, acc = rng.random() * sum(weights), 0.0
+        for m, w in zip(pool, weights):
+            acc += w
+            if x <= acc:
+                return [m]
+        return [pool[-1]]
+
+
+def make_pool():
+    spec = os.environ.get("SWARM_MODELS")
+    if not spec:
+        return SinglePool(make_llm)
+    return ModelPool([parse_model(x.strip()) for x in spec.split(",") if x.strip()], os.environ.get("SWARM_SCOREBOARD"))
 
 
 # ---------------------------------------------------------------- guard
