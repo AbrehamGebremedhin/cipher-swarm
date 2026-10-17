@@ -51,6 +51,12 @@ def main(argv=None) -> int:
     p.add_argument("--route", choices=["uncertain", "all", "none"], default="uncertain",
                    help="when AI forecasters are consulted: only on uncertain questions (default), always, never")
     p.add_argument("--topics", default="all", help="comma list of research topics or 'all'")
+    p.add_argument("--sceptic", action="store_true", help="backtest a grid of carry rules: deflated Sharpe and PBO")
+    p.add_argument("--sceptic-out", default=None)
+    p.add_argument("--hcs10", action="store_true",
+                   help="after the final anchor, publish the defense round as HCS-10 agent conversations")
+    p.add_argument("--hcs10-out", default=None)
+    p.add_argument("--prompt-file", default=None, help="extra research instructions: evolve output JSON or a JSON list")
     p.add_argument("--meta", action="store_true",
                    help="train the meta-labeling models on the scoreboard's resolved forecasts and add them to the ensemble")
     p.add_argument("--stability", action="store_true",
@@ -102,6 +108,32 @@ def main(argv=None) -> int:
 
     p = sub.add_parser("scores", help="track records: forecast accuracy, calibration, agent reputations")
     p.add_argument("--scores", required=True)
+
+    p = sub.add_parser("evolve", help="reflective prompt evolution for the research agents (GEPA-style)")
+    p.add_argument("--snapshot", required=True)
+    p.add_argument("--universe")
+    p.add_argument("--model", default="mock:student?h=0.3&m=0.15&l=0.08&c=1",
+                   help="model under training (default: a faulty mock that responds to rigor cues)")
+    p.add_argument("--reflector", default="mock:reflector", help="model that proposes instructions")
+    p.add_argument("--symbols", default="all")
+    p.add_argument("--rounds", type=int, default=12)
+    p.add_argument("--minibatch", type=int, default=8)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--out", required=True)
+
+    p = sub.add_parser("sceptic", help="overfitting checks on the carry rule: deflated Sharpe and PBO (CSCV)")
+    p.add_argument("--snapshot", required=True)
+    p.add_argument("--universe")
+
+    p = sub.add_parser("verify-hcs10", help="read a run's HCS-10 conversations back and check them against the store")
+    p.add_argument("--db", required=True)
+    p.add_argument("--run-id", required=True)
+    p.add_argument("--ledger", required=True)
+
+    p = sub.add_parser("lab", help="run every experiment on synthetic data and write a results table")
+    p.add_argument("--out", required=True, help="directory for results.md and results.json")
+    p.add_argument("--days", type=int, default=150)
+    p.add_argument("--quick", action="store_true", help="fewer coins and rounds (for tests)")
 
     p = sub.add_parser("reputation", help="per-agent reputation; --publish commits a snapshot to the ledger")
     p.add_argument("--scores", required=True)
@@ -156,8 +188,17 @@ def main(argv=None) -> int:
         if bad:
             print(f"unknown topics {bad}; choose from {list(TOPICS)}", file=sys.stderr)
             return 2
+        extra = []
+        if a.prompt_file:
+            with open(a.prompt_file) as f:
+                pf = json.load(f)
+            extra = pf["best"]["extra"] if isinstance(pf, dict) else list(pf)
+        if a.hcs10 and not ledger_spec:
+            print("--hcs10 needs a ledger", file=sys.stderr)
+            return 2
         submit_run(store, rid, syms, topics, token_cap=a.token_cap, allocate=not a.no_allocate, ledger=bool(ledger_spec),
-                   forecast=not a.no_forecast, stability=a.stability, cutoff=cutoff)
+                   forecast=not a.no_forecast, stability=a.stability, cutoff=cutoff, prompt_extra=extra,
+                   sceptic=a.sceptic, hcs10=a.hcs10)
         if a.models:
             from .llm import parse_model
             [parse_model(x.strip()) for x in a.models.split(",") if x.strip()]  # fail fast on a bad spec
@@ -194,6 +235,17 @@ def main(argv=None) -> int:
             res = verify_run(store, rid, make_ledger(ledger_spec))
             print(f"ledger: {'OK' if res['ok'] else 'PROBLEMS'}  anchors={res['anchors']} "
                   f"anchored_events={res['anchored_events']}/{res['events']}")
+        from .runtime import get_hcs10, get_sceptic
+        sc = get_sceptic(store, rid)
+        if sc:
+            if a.sceptic_out:
+                write_brief(sc, a.sceptic_out)
+            print(f"sceptic (research only): {sc['label']}  default DSR={sc['default']['dsr']}  PBO={sc['pbo']['pbo']}")
+        hc = get_hcs10(store, rid)
+        if hc:
+            if a.hcs10_out:
+                write_brief(hc, a.hcs10_out)
+            print(f"hcs-10: registry {hc['registry']}, {len(hc['conversations'])} conversations")
         fdoc = get_forecasts(store, rid)
         from .scoreboard import Scoreboard, record_agent_claims
         board = Scoreboard(scores)
@@ -225,6 +277,39 @@ def main(argv=None) -> int:
         b = Scoreboard(a.scores)
         print(json.dumps(b.report(), indent=2))
         b.close()
+    elif a.cmd == "evolve":
+        from . import evolve as E
+        from .llm import parse_model
+        uni = load_universe(a.universe)
+        snap = Snapshot(a.snapshot)
+        syms = trading_symbols(uni) if a.symbols == "all" else a.symbols.split(",")
+        train, val, test = E.split_cells(snap, uni, syms, list(TOPICS), seed=a.seed)
+        reflector = parse_model(a.reflector)
+        out = E.evolve(snap, uni, lambda: parse_model(a.model), reflector, train, val, rounds=a.rounds,
+                       minibatch=a.minibatch, seed=a.seed, test=test,
+                       log=lambda e: print(json.dumps(e), file=sys.stderr))
+        write_brief(out, a.out)
+        print(json.dumps({"best": out["best"], "test": out.get("test"), "rollouts": out["rollouts"]}, indent=2))
+    elif a.cmd == "sceptic":
+        from .sceptic import assess
+        print(json.dumps(assess(Snapshot(a.snapshot), trading_symbols(load_universe(a.universe))), indent=2))
+    elif a.cmd == "verify-hcs10":
+        from .hcs10 import verify_conversations
+        from .ledger import make_ledger
+        from .runtime import get_hcs10
+        st = Store(a.db)
+        pub = get_hcs10(st, a.run_id)
+        if not pub:
+            print("no HCS-10 conversations for this run", file=sys.stderr)
+            return 1
+        problems = verify_conversations(st, a.run_id, make_ledger(a.ledger), pub)
+        print(json.dumps({"ok": not problems, "conversations": len(pub["conversations"]), "problems": problems}, indent=2))
+        return 0 if not problems else 1
+    elif a.cmd == "lab":
+        from .lab import run_lab
+        res = run_lab(a.out, days=a.days, quick=a.quick)
+        print(f"lab results -> {os.path.join(a.out, 'results.md')}")
+        print(json.dumps({k: v for k, v in res.items() if k != "details"}, indent=2)[:4000])
     elif a.cmd == "reputation":
         from .scoreboard import Scoreboard, publish_reputation
         b = Scoreboard(a.scores)

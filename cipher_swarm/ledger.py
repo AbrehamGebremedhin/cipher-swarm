@@ -101,7 +101,8 @@ class LocalLedger:
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS topics(topic_id TEXT PRIMARY KEY, memo TEXT, created TEXT);
             CREATE TABLE IF NOT EXISTS messages(topic_id TEXT, seq INTEGER, consensus_ts TEXT, message BLOB,
-                running_hash TEXT, PRIMARY KEY(topic_id, seq));""")
+                running_hash TEXT, PRIMARY KEY(topic_id, seq));
+            CREATE TABLE IF NOT EXISTS tx_memos(topic_id TEXT, seq INTEGER, memo TEXT, PRIMARY KEY(topic_id, seq));""")
 
     def _ts(self) -> str:
         ns = time.time_ns()
@@ -121,7 +122,7 @@ class LocalLedger:
             raise
         return tid
 
-    def submit(self, topic_id: str, message: bytes) -> dict:
+    def submit(self, topic_id: str, message: bytes, memo: Optional[str] = None) -> dict:
         if self.read_only:
             raise LedgerError("read-only ledger client cannot submit")
         if len(message) > MAX_MESSAGE:
@@ -136,6 +137,8 @@ class LocalLedger:
             ts = self._ts()
             rh = hashlib.sha384(bytes.fromhex(prev) + canonical([topic_id, seq, ts]) + message).hexdigest()
             self.db.execute("INSERT INTO messages VALUES (?,?,?,?,?)", (topic_id, seq, ts, message, rh))
+            if memo:
+                self.db.execute("INSERT INTO tx_memos VALUES (?,?,?)", (topic_id, seq, memo))
             self.db.execute("COMMIT")
         except BaseException:
             self.db.execute("ROLLBACK")
@@ -147,8 +150,13 @@ class LocalLedger:
                               (topic_id, seq)).fetchone()
         if not row:
             raise LedgerError(f"no message {topic_id}#{seq}")
+        memo = self.db.execute("SELECT memo FROM tx_memos WHERE topic_id=? AND seq=?", (topic_id, seq)).fetchone()
         return {"topic_id": topic_id, "sequence_number": seq, "consensus_timestamp": row[0],
-                "message": bytes(row[1]), "running_hash": row[2]}
+                "message": bytes(row[1]), "running_hash": row[2], "memo": memo[0] if memo else None}
+
+    def topic_memo(self, topic_id: str) -> Optional[str]:
+        row = self.db.execute("SELECT memo FROM topics WHERE topic_id=?", (topic_id,)).fetchone()
+        return row[0] if row else None
 
 
 def _http_get_json(url: str, timeout: float = 20.0) -> dict:
@@ -192,12 +200,14 @@ class HederaLedger:
         receipt = tx.freeze_with(client).sign(key).execute(client)
         return str(receipt.topic_id)
 
-    def submit(self, topic_id: str, message: bytes) -> dict:
+    def submit(self, topic_id: str, message: bytes, memo: Optional[str] = None) -> dict:
         if len(message) > MAX_MESSAGE:
             raise LedgerError(f"message {len(message)} bytes > {MAX_MESSAGE}")
         sdk, client, key = self._connect()
-        tx = (sdk.TopicMessageSubmitTransaction().set_topic_id(sdk.TopicId.from_string(topic_id))
-              .set_message(message).freeze_with(client).sign(key))
+        tx = sdk.TopicMessageSubmitTransaction().set_topic_id(sdk.TopicId.from_string(topic_id)).set_message(message)
+        if memo and hasattr(tx, "set_transaction_memo"):  # HCS-10 operation memos (hcs-10:op:N:M)
+            tx = tx.set_transaction_memo(memo)
+        tx = tx.freeze_with(client).sign(key)
         receipt = tx.execute(client)
         ok = getattr(getattr(sdk, "ResponseCode", None), "SUCCESS", None)
         if ok is not None and getattr(receipt, "status", ok) != ok:

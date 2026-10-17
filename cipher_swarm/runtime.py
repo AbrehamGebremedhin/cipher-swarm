@@ -10,14 +10,17 @@ from .store import Store
 def submit_run(store: Store, run_id: str, symbols: Sequence[str], topics: Sequence[str] = TOPICS,
                token_cap: int = 2_000_000, call_cap: int = 5_000, allocate: bool = True,
                ledger: bool = False, forecast: bool = False, stability: bool = False,
-               cutoff: Optional[float] = None) -> None:
+               cutoff: Optional[float] = None, prompt_extra: Optional[list] = None, sceptic: bool = False,
+               hcs10: bool = False) -> None:
     """ledger=True adds anchoring plus challenge/defense; the supervisor must then be given a ledger spec."""
     store.create_run(run_id, token_cap=token_cap, call_cap=call_cap,
                      meta={"symbols": list(symbols), "topics": list(topics), "allocate": allocate, "ledger": ledger,
-                           "forecast": forecast, "stability": stability, "cutoff": cutoff})
+                           "forecast": forecast, "stability": stability, "cutoff": cutoff,
+                           "prompt_extra": list(prompt_extra or []), "sceptic": sceptic, "hcs10": hcs10})
     store.submit(run_id, "plan", "plan", {"symbols": list(symbols), "topics": list(topics), "allocate": allocate,
                                           "ledger": ledger, "forecast": forecast, "stability": stability,
-                                          "cutoff": cutoff}, max_attempts=3, priority=9)
+                                          "cutoff": cutoff, "prompt_extra": list(prompt_extra or []),
+                                          "sceptic": sceptic, "hcs10": hcs10}, max_attempts=3, priority=9)
 
 
 def get_brief(store: Store, run_id: str) -> Optional[dict]:
@@ -47,3 +50,13 @@ def get_forecasts(store: Store, run_id: str) -> Optional[dict]:
 
 def get_stability(store: Store, run_id: str) -> dict:
     return {t["result"]["symbol"]: t["result"]["cells"] for t in store.tasks(run_id, "stability") if t["status"] == "done"}
+
+
+def get_sceptic(store: Store, run_id: str) -> Optional[dict]:
+    t = [x for x in store.tasks(run_id, "sceptic") if x["status"] == "done"]
+    return t[0]["result"]["report"] if t else None
+
+
+def get_hcs10(store: Store, run_id: str) -> Optional[dict]:
+    t = [x for x in store.tasks(run_id, "hcs10") if x["status"] == "done"]
+    return t[0]["result"] if t else None

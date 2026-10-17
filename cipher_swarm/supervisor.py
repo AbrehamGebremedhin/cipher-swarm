@@ -53,7 +53,7 @@ def run_swarm(db: str, run_id: str, n_workers: int, snapshot: str, universe_path
         seq += 1
         wid = f"{'anchor' if kind == 'anchor' else 'w'}{seq}"
         kinds[wid] = kind
-        procs[wid] = (_spawn(db, run_id, wid, snapshot, universe_path, lease_s, anchor_env, roles="anchor", cutoff=cutoff)
+        procs[wid] = (_spawn(db, run_id, wid, snapshot, universe_path, lease_s, anchor_env, roles="anchor,hcs10", cutoff=cutoff)
                       if kind == "anchor" else _spawn(db, run_id, wid, snapshot, universe_path, lease_s, env, cutoff=cutoff))
 
     for _ in range(n_workers):

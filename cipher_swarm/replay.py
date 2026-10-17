@@ -40,7 +40,8 @@ def replay_run(src_db: str, run_id: str, snapshot_path: str, universe: dict, wor
     dst = Store(db)
     rid = f"replay-{run_id}"
     submit_run(dst, rid, meta["symbols"], meta["topics"], allocate=meta.get("allocate", True),
-               forecast=meta.get("forecast", False), stability=meta.get("stability", False), cutoff=meta.get("cutoff"))
+               forecast=meta.get("forecast", False), stability=meta.get("stability", False), cutoff=meta.get("cutoff"),
+               prompt_extra=meta.get("prompt_extra"), sceptic=meta.get("sceptic", False), hcs10=meta.get("hcs10", False))
     Worker(db, "replayer", rid, snapshot_path, universe, pool=ReplayPool(rec), lease_s=60,
            cutoff=meta_run.get("cutoff")).run()
     a, b = get_brief(src, run_id), get_brief(dst, rid)

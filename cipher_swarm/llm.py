@@ -50,14 +50,58 @@ def _est_tokens(*parts) -> int:
 
 
 # ---------------------------------------------------------------- mock
+# Rigor cues for the prompt-evolution experiment. A cue-sensitive mock makes fewer of the matching mistake when
+# its system prompt contains the cue's key phrase (lower-cased substring match). This is a stand-in for the
+# real effect of instructions on a model: it lets the evolution loop be tested end to end, but what it "learns"
+# is only these programmed phrases. Run `evolve --llm deepseek` to test instructions on a real model.
+MOCK_CUES = {
+    "values": ("character for character", "Copy each value and the source_id character for character from the tool result."),
+    "label": ("check the threshold", "Apply the label rule to the copied numbers and check the threshold before writing the label."),
+    "symbol": ("exactly the symbol given", "Use exactly the symbol given in the task in every finding."),
+    "json": ("no prose before or after", "Reply with the JSON object only, no prose before or after it."),
+    "loop": ("never repeat a tool call", "Call the tool once and never repeat a tool call."),
+}
+MOCK_DISTRACTORS = ("Be concise.", "Think about the wider market before answering.", "Consider liquidity conditions.")
+CUE_FOR_MODE = {"bad_value": "values", "fake_evidence": "values", "bad_label": "label", "wrong_symbol": "symbol"}
+CUE_EFFECT = 0.85  # chance a present cue prevents its matching mistake
+REASON_TO_CUE = {"value_mismatch": "values", "evidence_mismatch": "values", "label_mismatch": "label",
+                 "symbol_mismatch": "symbol", "symbol_not_in_trading_universe": "symbol", "malformed": "json",
+                 "loop": "loop"}
+
+
 class MockLLM:
     def __init__(self, latency_s: float = 0.0, hallucinate_p: float = 0.0, loop_p: float = 0.0,
                  malformed_p: float = 0.0, seed: int = 0, decoy_symbol: str = "AXSUSDT", name: str = "mock",
-                 forecast_bias: float = 0.04, forecast_noise: float = 0.08):
+                 forecast_bias: float = 0.04, forecast_noise: float = 0.08, cue_sensitive: bool = False,
+                 distract_p: float = 0.3):
         self.latency_s, self.seed, self.decoy = latency_s, seed, decoy_symbol
         self.p = {"hallucinate": hallucinate_p, "loop": loop_p, "malformed": malformed_p}
         self.agent = name
         self.f_bias, self.f_noise = forecast_bias, forecast_noise
+        self.cue_sensitive, self.distract_p = cue_sensitive, distract_p
+
+    def _cued(self, messages, cue: str, rng) -> bool:
+        """True if the system prompt carries this cue and it takes effect on this call."""
+        if not self.cue_sensitive:
+            return False
+        return MOCK_CUES[cue][0] in messages[0]["content"].lower() and rng.random() < CUE_EFFECT
+
+    def _reflect(self, task, meta) -> "LLMResponse":
+        """Mock reflector: proposes the cue for the most common failure reason not yet addressed by the prompt,
+        or (with probability distract_p) an irrelevant instruction, so selection has something to reject."""
+        rng = random.Random(f"{self.seed}:reflect:{meta['idem_key']}:{meta['attempt']}")
+        prompt = task["prompt"].lower()
+        counts: dict = {}
+        for f in task["failures"]:
+            for r in f["reasons"]:
+                c = REASON_TO_CUE.get(r)
+                if c and MOCK_CUES[c][0] not in prompt:
+                    counts[c] = counts.get(c, 0) + 1
+        if not counts or rng.random() < self.distract_p:
+            text = rng.choice(MOCK_DISTRACTORS)
+        else:
+            text = MOCK_CUES[max(sorted(counts), key=counts.get)][1]
+        return LLMResponse(json.dumps({"instruction": text, "why": f"addresses {sorted(counts)}"}), [])
 
     def complete(self, messages, tools, meta) -> LLMResponse:
         if self.latency_s:
@@ -69,6 +113,10 @@ class MockLLM:
             return out
         if task.get("task") == "forecast":
             out = self._forecast(task, messages, meta)
+            out.tokens = _est_tokens(messages, out.to_dict())
+            return out
+        if task.get("task") == "reflect":
+            out = self._reflect(task, meta)
             out.tokens = _est_tokens(messages, out.to_dict())
             return out
         topic = task["topic"]
@@ -83,6 +131,11 @@ class MockLLM:
         mode = rng.choice(["bad_value", "bad_label", "fake_evidence", "wrong_symbol"])
         tool = ALL_TOPIC_TOOL[topic]
         tool_msgs = [m for m in messages if m["role"] == "tool"]
+        if self.cue_sensitive:  # separate stream, so cue-insensitive runs draw exactly as before
+            crng = random.Random(f"{self.seed}:cue:{meta['idem_key']}:{meta['attempt']}:{len(tool_msgs)}")
+            loop = loop and not self._cued(messages, "loop", crng)
+            malformed = malformed and not self._cued(messages, "json", crng)
+            halluc = halluc and not self._cued(messages, CUE_FOR_MODE[mode], crng)
 
         if loop or not tool_msgs:
             out = LLMResponse(None, [ToolCall(f"c{len(tool_msgs)}", tool, args)])
@@ -267,10 +320,11 @@ def parse_model(spec: str):
     if kind == "mock":
         name, _, qs = rest.partition("?")
         kw = json.loads(os.environ.get("SWARM_MOCK", "{}"))
-        keys = {"h": "hallucinate_p", "m": "malformed_p", "l": "loop_p", "b": "forecast_bias", "n": "forecast_noise"}
+        keys = {"h": "hallucinate_p", "m": "malformed_p", "l": "loop_p", "b": "forecast_bias", "n": "forecast_noise",
+                "c": "cue_sensitive"}
         for pair in filter(None, qs.split("&")):
             k, _, v = pair.partition("=")
-            kw[keys[k]] = float(v)
+            kw[keys[k]] = bool(int(v)) if k == "c" else float(v)
         kw["name"] = f"mock:{name or 'default'}"
         kw.setdefault("seed", 0)
         kw["seed"] = f"{kw['seed']}:{name}"

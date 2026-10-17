@@ -122,6 +122,10 @@ class Claim:
     deps: dict = field(default_factory=dict)  # dep idem_key -> {"status", "result"}
 
 
+def result_hash(result) -> str:
+    return hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
+
+
 class Store:
     def __init__(self, path, clock: Callable[[], float] = time.time, backoff_base: float = 0.5, backoff_cap: float = 30.0):
         self.path = str(path)
@@ -345,7 +349,8 @@ class Store:
                 for ch in children:
                     self._submit(c, row["run_id"], **ch)
                 self._event(c, row["run_id"], "completed", task_id, worker,
-                            {"attempt": row["attempts"], "children": len(children)})
+                            {"attempt": row["attempts"], "children": len(children),
+                             "result_h": result_hash(result)})  # anchoring this event commits to the result
         if stale is not None:
             raise StaleLease(f"task {task_id}: complete rejected (fence {fence} != {stale})")
 

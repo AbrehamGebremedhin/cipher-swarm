@@ -74,9 +74,10 @@ def plan(claim: Claim, ctx: Ctx) -> Outcome:
     if not set(topics) <= set(TOPICS):
         raise TaskFailure(f"unknown topics: {sorted(set(topics) - set(TOPICS))}", retryable=False)
     children, vkeys = [], []
+    extra = claim.payload.get("prompt_extra") or []
     for s in symbols:
         for t in topics:
-            p = {"symbol": s, "topic": t}
+            p = {"symbol": s, "topic": t, **({"prompt_extra": extra} if extra else {})}
             children += [
                 {"idem_key": rkey(s, t, 1), "role": "research", "payload": {**p, "stage": 1}},
                 {"idem_key": vkey(s, t, 1), "role": "verify", "payload": {**p, "stage": 1},
@@ -102,9 +103,13 @@ def plan(claim: Claim, ctx: Ctx) -> Outcome:
     if claim.payload.get("forecast", False):
         from .forecast_roles import plan_children as forecast_children
         children += forecast_children(symbols, claim.payload.get("qtypes"))
+    if claim.payload.get("sceptic", False):
+        children.append({"idem_key": "sceptic", "role": "sceptic", "payload": {"symbols": symbols}, "deps": ["synth"],
+                         "dep_policy": "all_terminal", "priority": 3})
     if claim.payload.get("ledger", False):
         from .defense import plan_children as defense_children
-        children += defense_children(claim.payload.get("allocate", True), claim.payload.get("forecast", False), stab_keys)
+        children += defense_children(claim.payload.get("allocate", True), claim.payload.get("forecast", False), stab_keys,
+                                     sceptic=claim.payload.get("sceptic", False), hcs10=claim.payload.get("hcs10", False))
     return Outcome({"cells": len(cells)}, children)
 
 
@@ -137,6 +142,9 @@ def research(claim: Claim, ctx: Ctx) -> Outcome:
             return Outcome({"noop": True})  # stage 1 was verified: no second opinion needed
     box = ToolBox(ctx.snap, trading_symbols(ctx.universe), {TOPIC_TOOL[topic]})  # least privilege: one tool
     system = SYSTEM_RESEARCH.format(metrics=list(TOPIC_METRICS[topic]), rules=rules_text(topic))
+    extra = claim.payload.get("prompt_extra") or []
+    if extra:  # instructions found by prompt evolution (evolve.py); recorded in the payload, so replay sees them
+        system += " Additional instructions: " + " ".join(extra)
     user = json.dumps({"task": "research", "symbol": symbol, "topic": topic, "snapshot_id": ctx.snap.id})
     tool_errors: list = []
 
@@ -246,8 +254,13 @@ from .forecast_roles import HANDLERS as _FORECAST_HANDLERS  # noqa: E402  (score
 HANDLERS.update(_FORECAST_HANDLERS)
 from .stability import HANDLERS as _STABILITY_HANDLERS  # noqa: E402  (label stability by resampling)
 HANDLERS.update(_STABILITY_HANDLERS)
+from .sceptic import HANDLERS as _SCEPTIC_HANDLERS  # noqa: E402  (overfitting checks)
+HANDLERS.update(_SCEPTIC_HANDLERS)
+from .hcs10 import HANDLERS as _HCS10_HANDLERS  # noqa: E402  (agent conversations on the ledger)
+HANDLERS.update(_HCS10_HANDLERS)
+LEDGER_WRITE_ROLES = ("anchor", "hcs10")  # only the anchor worker, which holds the ledger key, may claim these
 # Ordinary workers never claim `anchor`: only the dedicated anchor worker holds ledger write access.
-WORKER_ROLES = [r for r in HANDLERS if r != "anchor"]  # noqa: E305
+WORKER_ROLES = [r for r in HANDLERS if r not in LEDGER_WRITE_ROLES]  # noqa: E305
 
 
 def handle(claim: Claim, ctx: Ctx) -> Outcome:

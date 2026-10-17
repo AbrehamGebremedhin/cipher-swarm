@@ -311,3 +311,12 @@ STABILITY = {"topics": ("funding", "carry", "xvenue", "liq", "trend", "vol", "re
              # contrast labels: resample each stretch only from itself (newest segment first, hours)
              "segments": {"trend": (168,), "vol": (24, 144)}}
 DEFENSE = {"budget": 12}
+
+# ---- sceptic: overfitting checks on the carry selection rule (sceptic.py) ----------------------
+SCEPTIC = {
+    "grid": {"lookback_h": (72, 168, 336), "min_net_apr_pct": (0.0, 4.0, 8.0, 12.0), "top_n": (3, 6, 10)},
+    "default": {"lookback_h": 168, "min_net_apr_pct": 0.0, "top_n": 6},  # closest to the allocation rule in use
+    "blocks": 8,          # CSCV splits: C(8, 4) = 70
+    "pbo_overfit": 0.5,
+    "dsr_robust": 0.95,
+}

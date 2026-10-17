@@ -75,3 +75,23 @@ Confidence tags: [Certain] = documented or tested, [Likely] = strong inference, 
 - [DeepSeek API pricing and model IDs](https://api-docs.deepseek.com/quick_start/pricing)
 - [Hedera: create a topic](https://docs.hedera.com/native/consensus/create-topic.md) and [submit a message](https://docs.hedera.com/native/consensus/submit-message.md)
 - Earlier research behind the tools: [He et al., perpetual futures](https://arxiv.org/pdf/2212.06888v5), [OI vs volume](https://arxiv.org/html/2310.14973v2), [volatility horse race](https://arxiv.org/pdf/2010.07402), [TSFMs for realized vol](https://arxiv.org/html/2607.05291v1), [TSFMs for returns](https://arxiv.org/html/2606.27100), [lookahead bias in LLM forecasts](https://arxiv.org/html/2512.23847v1)
+
+## Addendum: methods added in the experiment batches (2026-10-17)
+
+| Mechanism | Method and reference | Where | Status |
+|---|---|---|---|
+| Label stability | Politis–Romano stationary bootstrap (1994); segment-preserving for contrast labels | `stability.py` | tested; synthetic only |
+| Ranked defense | weight × (exp(−margin) + (1 − stability)) | `defense.rank_cells` | tested |
+| Model pool / reputation | pass-rate⁴ selection with 15% exploration; Brier-based forecast weights | `llm.ModelPool`, `scoreboard` | tested with mocks only |
+| Predicted funding | Binance `premiumIndex.lastFundingRate`, Hyperliquid `predictedFundings` (HlPerp) | `live.py`, `forecasting.fund_hi` | parsers tested on fakes; live untested |
+| Taker flow | Binance `/futures/data/takerlongshortRatio` (1h, ~30 days) | `live.py`, `tools.flow_stats` | parsers tested on fakes; live untested |
+| Change points | Adams & MacKay, "Bayesian Online Changepoint Detection" (2007), Normal–Gamma, zero mean | `quant.bocpd_var` | tested |
+| Early warning | critical slowing down (rising variance and lag-1 autocorrelation, Kendall τ; Scheffer et al. 2009) | `tools.flow_stats` | context only: weak evidence for crypto |
+| Meta-labeling | López de Prado, *Advances in Financial Machine Learning* (2018), ch. 3 | `metalabel.py` | inactive until 50 resolved forecasts per question |
+| Prompt evolution | Agrawal et al., "GEPA: Reflective Prompt Evolution Can Outperform Reinforcement Learning" (2025) | `evolve.py` | mechanics tested with a cue-programmed mock |
+| Sceptic | Bailey & López de Prado, "The Deflated Sharpe Ratio" (2014); Bailey, Borwein, López de Prado & Zhu, "The Probability of Backtest Overfitting" (2017) | `sceptic.py` | tested; formulas checked by simulation |
+| Agent conversations | Hashgraph Online HCS-10 OpenConvAI draft ([spec](https://hol.org/docs/standards/hcs-10/)) | `hcs10.py` | shapes follow the spec page; not checked against another HCS-10 client |
+
+Found and fixed while doing this: the stress-test sum depended on the order of the weights (a JSON round trip
+reorders them), which the eval reported as one leaked risk cell on an honest run. Fixed with `math.fsum` in
+sorted order and pinned by a test case found by search.

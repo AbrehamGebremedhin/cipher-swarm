@@ -222,6 +222,53 @@ python -m cipher_swarm walkforward --snapshot long.db --scores wf0.db --no-predi
 python -m cipher_swarm run ... --scores scores.db --meta                                 # live: train, then use
 ```
 
+**Measured more carefully:** 24 coins with cut-offs every 13 hours, so the cut-offs fall at every point in the funding interval (3,864 forecasts). Predicted funding improves `fund_hi` from 0.0756 to 0.0716. The walk-forward table above uses fixed 48h steps, which always land at the same point in the interval and understate the gain.
+
+### Batch 4: a sceptic, prompt evolution, agent conversations, the lab
+
+**Sceptic (`--sceptic`).** Is the carry rule "hold the top N coins by trailing net funding" better than you'd get from trying many settings?
+- It backtests 36 settings: lookback 72/168/336h, threshold 0/4/8/12% APR, N 3/6/10.
+- The backtest is point in time: each day's choice uses only funding that had settled when the day began. A test changes every rate after a date and checks that no earlier choice moves.
+- It reports the Deflated Sharpe Ratio (Bailey & López de Prado) for the default and the best setting, and the Probability of Backtest Overfitting by CSCV (8 blocks, 70 splits).
+- The report's digest goes into the final ledger anchor.
+- On 150 synthetic days: PBO 0 (the ranking holds out of sample) but the default's DSR is 0.36, labelled doubtful. The default ranks below what the best of 36 random tries would be expected to reach.
+- The synthetic carry is close to riskless (annualized Sharpe ratios of 30–60), so only the mechanics are meaningful here, not the numbers.
+
+**Prompt evolution (`evolve`, `run --prompt-file`).** This is a small version of GEPA (reflective prompt evolution):
+- A reflector model reads the research agent's refutation reasons and proposes one new instruction.
+- The child prompt runs on the same minibatch with the same random draws, and is kept only if it does strictly better.
+- Parents are drawn from the Pareto front of validation cells.
+- The winner is reported on held-out test cells that played no part in selection.
+- The evolved instructions travel in the task payload, so a replay sees them.
+
+With the mock this only rediscovers the 5 rigor cues the mock was programmed to respond to: held-out pass rate went from 0.51 to 0.72, with 6 instructions accepted and 5 rejected (the reflector's distractors). A control test checks the result isn't luck: a mock that ignores instructions gets no instruction accepted. Testing whether instructions help a real model needs `evolve --model deepseek --reflector deepseek` (a few hundred calls).
+
+**HCS-10 conversations (`--hcs10`, `verify-hcs10`).** After the final anchor, the anchor worker publishes the defense round in the message shapes of Hashgraph Online's draft HCS-10 standard:
+- **Agents and topics:** a registry topic, and per agent an inbound and an outbound topic.
+- **Operations:** a challenger→defender `connection_request` and `connection_created`, then the challenge, the defense and the verdict as `message` operations. Each carries the standard topic and transaction memos.
+- **What each message points to:** the hash of the full task result and the ledger anchor that commits it. Task completion events now include that same hash (`result_h`), so a message links to an anchored event.
+- **`verify-hcs10`:** reads every message back and checks shape, hash and anchor. A test forges one verdict in the store and the check catches it.
+- **Where it departs from the standard, on purpose:**
+  - One operator account hosts every agent (agents hold no keys).
+  - Topics have a submit key.
+  - Content over 1 KB is referenced by hash and anchor instead of being stored as an HCS-1 file.
+- The reference SDKs are TypeScript. This writes the same JSON from Python and has not been checked against another HCS-10 client.
+
+**Lab (`lab --out DIR`).** This runs every experiment on synthetic data (≈3 minutes) and writes `results.md`. The 150-day, 12-coin run:
+
+| Mechanism | Result |
+|---|---|
+| predicted funding (`fund_hi`, fixed 48h steps) | Brier 0.0728 → 0.0724 |
+| meta-labeling (all questions) | Brier 0.1384 → 0.1365 |
+| track-record weights for AI forecasters | Brier 0.1398 (equal) → 0.1394 (weighted); no forecasters at all: 0.1385 |
+| conformal vol24 range (80% nominal) | 80.2% covered |
+| label stability | 0.83 near a threshold vs 0.92 far from one |
+| prompt evolution (mock) | held-out pass rate 0.51 → 0.72 |
+| sceptic (carry rule) | doubtful: default DSR 0.36, best 0.996, PBO 0.0 |
+| swarm with everything on | ledger OK; 12 cells defended; 10 HCS-10 conversations, 0 problems |
+
+[Certain] The simulated AI forecasters made things worse than the quant baseline alone. They are the baseline plus bias and noise, so they carry no new information. Reputation weighting reduced the damage but did not remove it. An extra forecaster only helps if it knows something the baseline doesn't. That is the bar a real model has to clear in the scoreboard before its weight should rise.
+
 ## Ledger (Hedera) and the defense round
 
 **What goes on chain.** Every event the swarm records (task claimed, tool call, model call and response, completion, failure, retry) is hash-chained per run in the local store: `h = sha256(prev_h || event)`. The dedicated anchor worker posts small messages to a Hedera Consensus Service topic:
@@ -297,7 +344,7 @@ The parse and join layer is tested against API-shaped fixtures (`tests/test_live
 - `DeepSeekLLM` is written but never run (no network in the build sandbox). Default model `deepseek-flash` (override with `SWARM_DEEPSEEK_MODEL`); `preflight --llm deepseek` checks it exists for your key.
 - The universe and thresholds are placeholders.
 - SQLite means a single host. For several hosts, swap `store.py` for Postgres (`SELECT ... FOR UPDATE SKIP LOCKED`).
-- No sceptic role yet (walk-forward, Deflated Sharpe Ratio, Probability of Backtest Overfitting), and no event flags from announcements or token unlocks (these need a quote-checking verifier).
+- The sceptic covers only the carry selection rule. There are no event flags from announcements or token unlocks (these need a quote-checking verifier).
 - No paper-trading harness yet to compare allocation proposals against the kernel's own sizing over time. That's the step that would show whether any of this is worth more than the kernel's defaults.
 - Stress is a fixed set of shocks plus a Monte Carlo (filtered historical simulation) topic; there are no margin top-ups and no cross-venue failure modelling.
 - No UI. The `events` table is the feed for one: every claim, retry, tool call, LLM call, kill and completion is a timestamped, hash-chained row with worker and task id, and the anchors table links rows to Hedera messages.

@@ -98,6 +98,20 @@ python3 -m cipher_swarm run --llm deepseek --ledger hedera:testnet --db runs/ful
 - which allocation methods pass the limits (expect the 3x-leverage squeeze finding unless you've changed `rules.LIQ`);
 - the defense summary: how many cells are fragile, and which challenges flipped them.
 
+## Stage 7: experiments (optional, ~3 min offline)
+
+```bash
+python -m cipher_swarm lab --out lab/                       # every experiment on synthetic data -> lab/results.md
+python -m cipher_swarm sceptic --snapshot live.db            # overfitting checks on real funding history
+python -m cipher_swarm run --db runs.db --snapshot live.db --out brief.json --ledger hedera:testnet \
+    --stability --sceptic --hcs10 --hcs10-out hcs10.json --prompt-file lab/evolved_prompt.json
+python -m cipher_swarm verify-hcs10 --db runs.db --run-id <run> --ledger hedera:testnet
+```
+
+`--hcs10` creates 7 topics (a registry, and an inbound and an outbound topic for each of the 3 agents) plus one
+per defended cell, then 3 registrations and up to 5 messages per cell: around 60–90 testnet transactions for 12 cells. The evolved prompt from the mock lab only contains the mock's cues; evolve against
+DeepSeek (`evolve --model deepseek --reflector deepseek --rounds 8`) before using `--prompt-file` with a real model.
+
 ## Before trusting any of it
 
 Set the placeholders in `cipher_swarm/rules.py`: fees (`COSTS`), short-leg leverage (`LIQ`), limits (`ALLOC`) and the universe. See `docs/REVIEW.md` for known limitations.
