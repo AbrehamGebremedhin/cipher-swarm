@@ -94,6 +94,11 @@ def forecast(claim, ctx):
     except (F.NotEnoughData, ToolError, ValueError) as e:
         raise r.TaskFailure(f"no forecast: {e}", retryable=False)
     members = [{"agent": "quant", "p": rec["p_quant"]}]
+    if board and os.environ.get("SWARM_META") == "1":
+        from . import metalabel as ML
+        model = ML.model_for(board, qt)
+        if model:
+            members.append({"agent": "meta", "p": round(ML.predict(model, rec), 6)})
     mode = os.environ.get("SWARM_ROUTE", "uncertain")
     ask = mode == "all" or (mode == "uncertain" and abs(rec["p_quant"] - 0.5) < FORECAST["route_band"])
     if ask:

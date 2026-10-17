@@ -59,7 +59,8 @@ class TestPointInTime(Base):
         shutil.copy(self.path, other)
         c = self.cut.cutoff
         con = sqlite3.connect(other)
-        for table, lag in (("candles", H), ("premium", H), ("oi", H), ("funding", 0), ("funding_hl", 0)):
+        for table, lag in (("candles", H), ("premium", H), ("oi", H), ("taker", H), ("funding", 0), ("funding_hl", 0),
+                           ("predicted_funding", 0)):
             con.execute(f"DELETE FROM {table} WHERE ts > ?", (c - lag,))
         con.commit()
         con.close()

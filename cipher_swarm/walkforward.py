@@ -48,25 +48,34 @@ def cutoffs(snapshot_path: str, start_day: int = 60, step_h: int = 72, end_margi
 
 def run(snapshot_path: str, board: Scoreboard, symbols: list, qtypes: Optional[list] = None, start_day: int = 60,
         step_h: int = 72, personas: Optional[list] = None, route: str = "uncertain", route_band: float = 0.2,
-        weighted: bool = True, extremize: float = 1.0, max_cutoffs: Optional[int] = None) -> dict:
+        weighted: bool = True, extremize: float = 1.0, max_cutoffs: Optional[int] = None,
+        use_predicted: bool = True, meta: bool = False) -> dict:
     qtypes = list(qtypes or F.QTYPES)
     cuts = cutoffs(snapshot_path, start_day, step_h)
     if max_cutoffs:
         cuts = cuts[:max_cutoffs]
-    stats = {"cutoffs": len(cuts), "forecasts": 0, "asked_ai": 0, "skipped": 0}
+    from . import metalabel as ML
+    stats = {"cutoffs": len(cuts), "forecasts": 0, "asked_ai": 0, "skipped": 0, "meta_used": 0}
     for c in cuts:
         view = Snapshot(snapshot_path, cutoff=c)
         try:
             board.resolve_all(view)
+            models = {}
+            if meta:  # retrained at every cut-off on what has resolved so far
+                ML.train_all(board, qtypes)
+                models = {qt: ML.model_for(board, qt) for qt in qtypes}
             fs = []
             for s in symbols:
                 for qt in qtypes:
                     try:
-                        rec = F.quant_forecast(view, s, qt, rm_offset=board.rm_offset())
+                        rec = F.quant_forecast(view, s, qt, rm_offset=board.rm_offset(), use_predicted=use_predicted)
                     except (F.NotEnoughData, ValueError):
                         stats["skipped"] += 1
                         continue
                     members = [{"agent": "quant", "p": rec["p_quant"]}]
+                    if models.get(qt):
+                        members.append({"agent": "meta", "p": round(ML.predict(models[qt], rec), 6)})
+                        stats["meta_used"] += 1
                     ask = route == "all" or (route == "uncertain" and abs(rec["p_quant"] - 0.5) < route_band)
                     if ask and personas:
                         for p in personas:

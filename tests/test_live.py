@@ -40,6 +40,10 @@ class FakeAPI:
 
     def __call__(self, url, body):
         self.calls.append((url, body))
+        if body is not None and body.get("type") == "predictedFundings":
+            return [[c, [["BinPerp", {"fundingRate": "0.0001", "nextFundingTime": NOW + HOUR}],
+                         ["HlPerp", {"fundingRate": "0.0000125", "nextFundingTime": NOW + HOUR, "fundingIntervalHours": 1}]]]
+                    for c in ("BTC", "ETH")] + [["XYZ", [["HlPerp", None]]]]
         if body is not None:
             coin = body["coin"]
             if coin in NOT_ON_HL:
@@ -60,6 +64,12 @@ class FakeAPI:
             first = (int(qs["startTime"]) // (iv * HOUR) + 1) * iv * HOUR
             return [{"symbol": sym, "fundingTime": t + 3, "fundingRate": f"{0.0001 * iv / 8:.10f}", "markPrice": "1"}
                     for t in range(first, NOW, iv * HOUR)][:1000]
+        if u.path == "/futures/data/takerlongshortRatio":
+            return [{"buySellRatio": "1.1", "buyVol": f"{1000 + (b[0] // HOUR) % 7 * 10}", "sellVol": "1000",
+                     "timestamp": b[0]} for b in self._bars(sym)[-501:-1]]
+        if u.path == "/fapi/v1/premiumIndex":
+            return {"symbol": sym, "markPrice": "1", "indexPrice": "1", "lastFundingRate": "0.00012",
+                    "interestRate": "0.0001", "nextFundingTime": (NOW // (8 * HOUR) + 1) * 8 * HOUR, "time": NOW}
         if u.path == "/futures/data/openInterestHist":
             bars = self._bars(sym)[-501:-1]
             lvl, out = 1e6, []
@@ -129,6 +139,11 @@ class TestExport(unittest.TestCase):
                 self.assertAlmostEqual(eth["annualized_pct"], 10.95, places=4)  # 1h interval annualized correctly
                 self.assertAlmostEqual(compute_cell(snap, trading, "xvenue", "BTCUSDT")["spread_apr_pct"], 0.0, places=4)
                 self.assertEqual(compute_cell(snap, trading, "oi_check", "BTCUSDT")["violation_frac"], 0.0)
+                self.assertEqual(len(snap.taker("BTCUSDT", 5000)), 500)
+                pf = snap.predicted_funding("BTCUSDT", 10)
+                self.assertEqual(sorted(r[1] for r in pf), ["binance", "hyperliquid"])
+                self.assertEqual(next(r for r in pf if r[1] == "binance")[2:4], (0.00012, 8.0))
+                self.assertEqual([r[1] for r in snap.predicted_funding("SUIUSDT", 10)], ["binance"])  # not on HL
             finally:
                 snap.close()
             self.assertFalse(os.path.exists(p + ".tmp"))

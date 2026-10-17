@@ -57,10 +57,15 @@ CREATE TABLE funding(symbol TEXT, ts INTEGER, rate REAL, PRIMARY KEY(symbol, ts)
 CREATE TABLE funding_hl(symbol TEXT, ts INTEGER, rate REAL, PRIMARY KEY(symbol, ts));
 CREATE TABLE premium(symbol TEXT, ts INTEGER, premium REAL, PRIMARY KEY(symbol, ts));
 CREATE TABLE oi(symbol TEXT, ts INTEGER, oi REAL, volume REAL, PRIMARY KEY(symbol, ts));
+CREATE TABLE predicted_funding(symbol TEXT, ts INTEGER, venue TEXT, rate REAL, interval_h REAL, next_ts INTEGER,
+                               PRIMARY KEY(symbol, ts, venue));
+CREATE TABLE taker(symbol TEXT, ts INTEGER, buy_vol REAL, sell_vol REAL, PRIMARY KEY(symbol, ts));
 """
 # candles: hourly OHLCV, ts = bar open time (s). funding: Binance 8h rate. funding_hl: Hyperliquid
 # hourly rate (absent = not listed). premium: hourly perp premium over index (fraction).
 # oi: hourly open interest at bar end and contracts traded during the bar.
+# predicted_funding: the venue's running estimate, observed at ts, of the rate it will settle at next_ts.
+# taker: hourly taker buy and sell volume (aggressor side), ts = bar open time.
 
 
 DEFAULT_FUNDING_INTERVALS = {"ARBUSDT": 4, "OPUSDT": 4, "INJUSDT": 1}  # Binance varies the interval per symbol
@@ -116,6 +121,30 @@ def build_snapshot(path: str, universe: dict, seed: int = 7, as_of: Optional[flo
             block = frows[min(len(frows) - 1, i // 8)][2]
             brows.append((sym, int(as_of - (hours - i) * 3600) + (iv - 1) * 3600, block * iv / 8))
         db.executemany("INSERT INTO funding VALUES (?,?,?)", brows)
+
+        # the venue's predicted rate for the next settlement: noisy early in the interval, converging to the
+        # settled value as the premium samples accumulate (what Binance's premiumIndex lastFundingRate does)
+        prng, pred, k = random.Random(f"{seed}:{sym}:pred"), [], 0
+        for i in range(hours):
+            t = int(as_of - (hours - i) * 3600)
+            while k < len(brows) and brows[k][1] <= t:
+                k += 1
+            if k == len(brows):
+                break
+            frac = (brows[k][1] - t) / (iv * 3600)
+            pred.append((sym, t, "binance", brows[k][2] + prng.gauss(0, 0.00004 * iv / 8 * frac), float(iv), brows[k][1]))
+        db.executemany("INSERT INTO predicted_funding VALUES (?,?,?,?,?,?)", pred)
+
+        # taker flow: order-flow imbalance is AR(1); on symbols with a volatility burst, its persistence and
+        # variance ramp up over the 4 days before the burst (the critical-slowing-down pattern)
+        trng, x, trows = random.Random(f"{seed}:{sym}:taker"), 0.0, []
+        for i in range(hours):
+            kk = min(1.0, max(0.0, (i - (hours - 120)) / 96)) if burst else 0.0
+            x = (0.3 + 0.6 * kk) * x + trng.gauss(0, 0.05 * (1 + 2 * kk))
+            x = max(-0.95, min(0.95, x))
+            v = rows[i][6]
+            trows.append((sym, rows[i][1], v * (1 + x) / 2, v * (1 - x) / 2))
+        db.executemany("INSERT INTO taker VALUES (?,?,?,?)", trows)
 
         if sym not in unlisted:
             offset = rng.choice([-0.00004, 0.0, 0.0, 0.00006])  # per 8h equivalent
@@ -220,7 +249,7 @@ class Snapshot:
         return self._last("oi", "ts, oi, volume", symbol, n)
 
     def predicted_funding(self, symbol: str, n: int) -> list[tuple]:
-        return self._last("predicted_funding", "ts, venue, rate, interval_h", symbol, n)
+        return self._last("predicted_funding", "ts, venue, rate, interval_h, next_ts", symbol, n)
 
     def taker(self, symbol: str, n: int) -> list[tuple]:
         return self._last("taker", "ts, buy_vol, sell_vol", symbol, n)

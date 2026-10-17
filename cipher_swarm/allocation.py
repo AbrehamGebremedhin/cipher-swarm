@@ -240,34 +240,38 @@ def risk_stress(proposal: dict, snap: Snapshot) -> dict:
     lev = LIQ["leverage"]
     d = q.short_liq_distance(lev, LIQ["maint_margin"])
     x = STRESS["squeeze"]
-    pnl = {"crash": 0.0, "squeeze": 0.0, "squeeze_reversal": 0.0, "flip": 0.0, "adl": 0.0, "collateral": 0.0,
-           "exit_cost": 0.0}
+    # terms are collected and summed with fsum (exactly rounded), so the result cannot depend on the order the
+    # weights arrive in: a JSON round trip through the task store reorders them, and a last-bit difference
+    # can flip the 6th decimal the verifier compares
+    terms = {k_: [] for k_ in ("crash", "squeeze", "squeeze_reversal", "flip", "adl", "collateral", "exit_cost")}
+    add = lambda k_, x_: terms[k_].append(x_)
     liquidated = 0
-    for v in proposal["weights"].values():
+    for _, v in sorted(proposal["weights"].items()):
         w = v["weight"]
         if v["sleeve"] == "A":
             n = w * k
-            pnl["crash"] += -n * STRESS["basis_crash"]
+            add("crash", -n * STRESS["basis_crash"])
             if x >= d:
                 liquidated += 1
                 lost = n / lev + n * STRESS["liq_penalty"]
-                pnl["squeeze"] += n * x - lost
-                pnl["squeeze_reversal"] += -lost
+                add("squeeze", n * x - lost)
+                add("squeeze_reversal", -lost)
             else:
-                pnl["squeeze"] += -n * STRESS["basis_squeeze"]
-            pnl["flip"] += n * STRESS["flip_rate"] * STRESS["flip_periods"]
+                add("squeeze", -n * STRESS["basis_squeeze"])
+            add("flip", n * STRESS["flip_rate"] * STRESS["flip_periods"])
             # ADL closes the profitable short at adl_at; the spot leg rides the rest of the crash unhedged
-            pnl["adl"] += -n * (STRESS["adl_at"] - STRESS["crash"])
-            pnl["collateral"] += -n / lev * STRESS["collateral_haircut"]
-            pnl["exit_cost"] += -2 * n * STRESS["exit_cost"]
+            add("adl", -n * (STRESS["adl_at"] - STRESS["crash"]))
+            add("collateral", -n / lev * STRESS["collateral_haircut"])
+            add("exit_cost", -2 * n * STRESS["exit_cost"])
         else:
             sign = 1 if v["direction"] == "long" else -1
-            pnl["crash"] += w * sign * STRESS["crash"]
-            pnl["adl"] += w * sign * STRESS["crash"]
-            pnl["squeeze"] += w * sign * x
-            pnl["collateral"] += -w * STRESS["collateral_haircut"]  # a 1x perp posts its full notional as margin
-            pnl["exit_cost"] += -w * STRESS["exit_cost"]
-    losses = {(f"{k_}_pct" if k_ == "exit_cost" else f"{k_}_loss_pct"): round(max(0.0, -y) * 100, 6) for k_, y in pnl.items()}
+            add("crash", w * sign * STRESS["crash"])
+            add("adl", w * sign * STRESS["crash"])
+            add("squeeze", w * sign * x)
+            add("collateral", -w * STRESS["collateral_haircut"])  # a 1x perp posts its full notional as margin
+            add("exit_cost", -w * STRESS["exit_cost"])
+    losses = {(f"{k_}_pct" if k_ == "exit_cost" else f"{k_}_loss_pct"): round(max(0.0, -math.fsum(ys)) * 100, 6)
+              for k_, ys in terms.items()}
     return {**losses, "worst_loss_pct": max(losses.values()), "liquidated_legs": liquidated}
 
 

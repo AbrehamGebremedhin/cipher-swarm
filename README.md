@@ -55,7 +55,7 @@ Stage 2 only does real work if stage 1 was refuted or lost; otherwise both stage
 
 ## Research topics (tools)
 
-Nine topics. Each tool is a pure function of the snapshot, so the verifier can recompute it exactly.
+Eleven topics. Each tool is a pure function of the snapshot, so the verifier can recompute it exactly. The last two (`changepoint`, `flow`) are context: they are researched and verified, but no allocation rule reads them.
 
 | Topic | Sleeve | What it answers | Method | Labels |
 |---|---|---|---|---|
@@ -68,6 +68,8 @@ Nine topics. Each tool is a pure function of the snapshot, so the verifier can r
 | `vol` | B | Is volatility expanding? | 24h ÷ 7d realized | expanding / contracting / stable |
 | `volfc` | B | Where is volatility heading in the next 24h? | GARCH(1,1) (variance targeting, grid MLE) and intraday HAR, vs close-to-close realized; Yang–Zhang reported alongside | rising / falling / flat |
 | `regime` | B | Trending, mean-reverting or a random walk? | Lo–MacKinlay variance ratio (q=24) with the heteroskedasticity-robust z*, R/S Hurst | trending / mean_reverting / random_walk |
+| `changepoint` | context | Has volatility changed recently? | Bayesian online change-point detection (Adams–MacKay) on 14 days of hourly returns, zero-mean Normal with unknown precision, hazard 1/250h | fresh_break / recent_break / stable |
+| `flow` | context | Is taker order flow showing early-warning signs? | Imbalance `(buy − sell) ÷ (buy + sell)`; Kendall τ of rolling 48h variance and lag-1 autocorrelation over 14 days ("critical slowing down") | warning / elevated / calm |
 
 All thresholds, the cost model (30 bps round trip, 14-day hold) and the short-leg settings (3x, 0.5% maintenance) are **placeholders** in `rules.py`. Set them from your real fee tier and leverage policy.
 
@@ -182,6 +184,44 @@ python -m cipher_swarm reputation --scores scores.db --publish local:ledger.db
 
 Caveat: until a model has a few dozen scored claims, its weights stay close to the prior. With little history, the pool mostly explores.
 
+### Batch 3: new signals and a model of the baseline's own mistakes
+
+**Predicted funding.** Snapshots gain a `predicted_funding` table: each venue's running estimate of the next settlement.
+- Live exports record Binance `premiumIndex.lastFundingRate` and the `HlPerp` entry of Hyperliquid `predictedFundings`, at the export moment only, since neither venue keeps a history of its predictions.
+- Synthetic snapshots simulate a prediction that converges to the settled rate as the interval elapses.
+- `fund_hi` treats the first settlement in its window as mostly known. Its uncertainty is the AR innovation scaled by the share of the interval still to go.
+- On 150 synthetic days, Brier improved from 0.0728 to 0.0724. Only 1 of the 9 settlements in a 72h window is affected, so the gain is small, as expected. The effect would be larger for a next-settlement question.
+
+**Taker flow.** A `taker` table (Binance `takerlongshortRatio`, 1h, about the last 500 hours) feeds the `flow` topic. Timestamps are stored as bar open times. If Binance stamps the period end instead, the data becomes visible an hour late (conservative), never early.
+
+**Change points.** The `changepoint` topic runs BOCPD on hourly returns. On synthetic data:
+- It flags 5 of the 6 coins that had a volatility burst in the last 24h, with a most likely break 24h ago, which is correct.
+- It flags none of the 18 coins without a burst.
+
+**Early warning.** The `flow` topic marks all 6 burst coins elevated or warning (the generator ramps flow persistence and variance before the burst) and 1 of 18 other coins. This only shows the mechanics. For real crypto markets, whether rising variance or autocorrelation in order flow warns of crashes is weakly supported, so the label is context only.
+
+**Meta-labeling (`--meta`).** A logistic regression learns when the quant baseline's side (yes or no) tends to be right.
+- Inputs: the baseline's confidence `|logit p|` plus the forecast's numeric context.
+- Training data: forecasts resolved before the cut-off, with one model per question type.
+- Its answer joins the ensemble as the member `meta` and is scored like every other member.
+- It stays off until a question type has 50 resolved forecasts. The walk-forward retrains it at every cut-off, so there is no lookahead.
+
+Walk-forward, 150 synthetic days, 12 coins, 2,016 forecasts, AI forecasters off:
+
+| | `fund_hi` | `up_7d` | `vol_up_24h` | `liq_touch_7d` | all |
+|---|---|---|---|---|---|
+| baseline | 0.0728 | 0.2224 | 0.2543 | 0.0047 | 0.1385 |
+| + predicted funding | 0.0724 | 0.2224 | 0.2543 | 0.0047 | 0.1384 |
+| + meta-labeling | 0.0714 | 0.2198 | 0.2506 | 0.0043 | 0.1365 |
+
+The gains are small and come from synthetic data. They show that the pieces work without lookahead, not that they help in real markets.
+
+```bash
+python -m cipher_swarm walkforward --snapshot long.db --scores wf.db --meta              # with meta-labeling
+python -m cipher_swarm walkforward --snapshot long.db --scores wf0.db --no-predicted     # without predicted funding
+python -m cipher_swarm run ... --scores scores.db --meta                                 # live: train, then use
+```
+
 ## Ledger (Hedera) and the defense round
 
 **What goes on chain.** Every event the swarm records (task claimed, tool call, model call and response, completion, failure, retry) is hash-chained per run in the local store: `h = sha256(prev_h || event)`. The dedicated anchor worker posts small messages to a Hedera Consensus Service topic:
@@ -224,19 +264,20 @@ To try it on testnet:
 3. `export HEDERA_OPERATOR_ID=0.0.x HEDERA_OPERATOR_KEY=<DER ECDSA key>`
 4. Run with `--ledger hedera:testnet`. Optionally set `SWARM_LEDGER_TOPIC=0.0.y` to reuse a topic.
 
-## Eval (24 symbols x 9 topics = 216 cells, plus 4 methods x 3 risk topics; 919 tasks; mock model at 0.1 s latency)
+## Eval (24 symbols x 11 topics = 264 cells, plus 4 methods x risk topics; about 1,100 tasks; mock model at 0.1 s latency)
 
 | config | wall s | dead | retries | SIGKILLs | coverage | wrong results | caught | missed | leaked |
 |---|---|---|---|---|---|---|---|---|---|
-| clean, 1 worker | 51.7 | 12 | 0 | 0 | 210/216 | 0 | 0 | 0 | 0 |
-| clean, 4 workers | 13.4 | 12 | 0 | 0 | 210/216 | 0 | 0 | 0 | 0 |
-| faulty, 1 worker | 76.2 | 14 | 58 | 26 | 207/216 | 33 | 33 | 0 | 0 |
-| faulty, 4 workers | 20.8 | 13 | 45 | 10 | 206/216 | 37 | 37 | 0 | 0 |
+| clean, 1 worker | 70.3 | 12 | 0 | 0 | 258/264 | 0 | 0 | 0 | 0 |
+| clean, 4 workers | 20.1 | 12 | 0 | 0 | 258/264 | 0 | 0 | 0 | 0 |
+| faulty, 1 worker | 105.6 | 14 | 74 | 36 | 254/264 | 41 | 41 | 0 | 0 |
+| faulty, 4 workers | 29.9 | 13 | 51 | 13 | 254/264 | 38 | 38 | 0 | 0 |
 
 - "Wrong results" covers market and risk agents together (1 risk claim per faulty run). "Leaked" counts brief cells plus allocation weights and risk cells that differ from an independent recomputation.
 - The 6 cells missing in clean runs are the tier-4 coins' `xvenue` cells (not listed on Hyperliquid in the synthetic data). The 12 dead tasks are those cells' research attempts, which fail once without retries, as designed.
 - Faulty runs inject 15% hallucination, 10% malformed output, 5% tool loops per attempt, plus SIGKILLs of random workers about every 3 s.
-- Speedup with 4 workers: 3.9x clean, 3.7x under faults.
+- Speedup with 4 workers: 3.5x clean, 3.5x under faults.
+- An earlier rerun showed 1 leaked risk cell on a clean run: the stress sum depended on the order the weights arrived in, and the 6th decimal flipped. Stress terms are now summed with `math.fsum` in sorted order, and a test pins the failing case.
 
 ## What these numbers do and do not show
 
@@ -258,6 +299,6 @@ The parse and join layer is tested against API-shaped fixtures (`tests/test_live
 - SQLite means a single host. For several hosts, swap `store.py` for Postgres (`SELECT ... FOR UPDATE SKIP LOCKED`).
 - No sceptic role yet (walk-forward, Deflated Sharpe Ratio, Probability of Backtest Overfitting), and no event flags from announcements or token unlocks (these need a quote-checking verifier).
 - No paper-trading harness yet to compare allocation proposals against the kernel's own sizing over time. That's the step that would show whether any of this is worth more than the kernel's defaults.
-- Stress scenarios are a fixed set of shocks; there is no path simulation, no margin top-ups and no cross-venue failure modelling.
+- Stress is a fixed set of shocks plus a Monte Carlo (filtered historical simulation) topic; there are no margin top-ups and no cross-venue failure modelling.
 - No UI. The `events` table is the feed for one: every claim, retry, tool call, LLM call, kill and completion is a timestamped, hash-chained row with worker and task id, and the anchors table links rows to Hedera messages.
 - The eval harness runs without the ledger; the defense round is covered by `tests/test_e2e_defense.py`.

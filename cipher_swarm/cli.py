@@ -51,6 +51,8 @@ def main(argv=None) -> int:
     p.add_argument("--route", choices=["uncertain", "all", "none"], default="uncertain",
                    help="when AI forecasters are consulted: only on uncertain questions (default), always, never")
     p.add_argument("--topics", default="all", help="comma list of research topics or 'all'")
+    p.add_argument("--meta", action="store_true",
+                   help="train the meta-labeling models on the scoreboard's resolved forecasts and add them to the ensemble")
     p.add_argument("--stability", action="store_true",
                    help="resample recent data to score how robust each label is; fragile labels get defended first")
     p.add_argument("--models", default=None,
@@ -114,6 +116,8 @@ def main(argv=None) -> int:
     p.add_argument("--universe")
     p.add_argument("--step-h", type=int, default=72)
     p.add_argument("--start-day", type=int, default=60)
+    p.add_argument("--meta", action="store_true", help="retrain meta-labeling at each cut-off and add it to the ensemble")
+    p.add_argument("--no-predicted", action="store_true", help="ignore predicted funding (for comparison)")
     p.add_argument("--personas", default="mock:optimist:0.08:0.10,mock:sharp:0:0.05",
                    help="simulated AI forecasters name:bias:noise (comma list) or 'none'")
 
@@ -158,9 +162,15 @@ def main(argv=None) -> int:
             from .llm import parse_model
             [parse_model(x.strip()) for x in a.models.split(",") if x.strip()]  # fail fast on a bad spec
         from .scoreboard import Scoreboard
-        Scoreboard(scores).close()  # create it so workers can read weights and the conformal offset
+        sb = Scoreboard(scores)  # create it so workers can read weights and the conformal offset
+        if a.meta:
+            from . import forecasting as F
+            from . import metalabel as ML
+            print("meta-labeling:", json.dumps(ML.train_all(sb, list(F.QTYPES))))
+        sb.close()
         env_extra = {"SWARM_SCOREBOARD": scores, "SWARM_ROUTE": a.route, **({"SWARM_LLM": a.llm} if a.llm else {}),
-                     **({"SWARM_MODELS": a.models} if a.models else {})}
+                     **({"SWARM_MODELS": a.models} if a.models else {}),
+                     **({"SWARM_META": "1"} if a.meta else {})}
         stats = run_swarm(a.db, rid, a.workers, a.snapshot, a.universe, timeout_s=3600,
                           ledger_spec=ledger_spec, ledger_env=ledger_env, env_extra=env_extra, cutoff=cutoff)
         brief = get_brief(store, rid)
@@ -237,7 +247,8 @@ def main(argv=None) -> int:
             {"name": f"{x.split(':')[0]}:{x.split(':')[1]}", "bias": float(x.split(":")[2]), "noise": float(x.split(":")[3])}
             for x in a.personas.split(",")]
         b = Scoreboard(a.scores)
-        out = W.run(a.snapshot, b, syms, start_day=a.start_day, step_h=a.step_h, personas=personas)
+        out = W.run(a.snapshot, b, syms, start_day=a.start_day, step_h=a.step_h, personas=personas,
+                    use_predicted=not a.no_predicted, meta=a.meta)
         print(json.dumps(out, indent=2))
         b.close()
     elif a.cmd == "verify-ledger":

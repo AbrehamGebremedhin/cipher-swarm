@@ -186,6 +186,44 @@ def oi_check(snap: Snapshot, symbol: str, window: int = 168) -> dict:
     }
 
 
+def changepoint_stats(snap: Snapshot, symbol: str, hazard_h: float = 250.0, span: int = 336) -> dict:
+    """Context: has hourly volatility changed recently? Bayesian online change-point detection
+    (Adams-MacKay) on the last 14 days of returns; prior expected run between changes = hazard_h hours."""
+    r = q.log_returns(_closes(snap, symbol, span + 1, span // 2))
+    post = q.bocpd_var(r, hazard_h)
+    rl_map = max(range(len(post)), key=post.__getitem__)
+    return {
+        "cp_prob_24h": _r(min(1.0, sum(post[:25]))),  # run length <= 24: the change happened within the last 24h
+        "run_length_map": float(rl_map),
+        "run_length_mean": _r(sum(i * p for i, p in enumerate(post))),
+    }
+
+
+def flow_stats(snap: Snapshot, symbol: str, window: int = 48, span: int = 336, step: int = 6) -> dict:
+    """Context: early-warning signs in taker order flow. Imbalance = (buy - sell) / (buy + sell) per hour.
+    Over rolling `window`-hour windows (every `step` hours, last 14 days), rising variance and rising lag-1
+    autocorrelation ("critical slowing down") are measured by Kendall's tau against time."""
+    rows = snap.taker(symbol, span)
+    if len(rows) < span // 2:
+        raise ToolError("insufficient taker-flow data")
+    x = [(b - s_) / (b + s_) if b + s_ > 0 else 0.0 for _, b, s_ in rows]
+    vs, acs = [], []
+    for end in range(window, len(x) + 1, step):
+        w = x[end - window:end]
+        vs.append(statistics.pvariance(w))
+        acs.append(q.lag1_autocorr(w))
+    if len(vs) < 8:
+        raise ToolError("insufficient taker-flow data")
+    t = list(range(len(vs)))
+    tv, ta = q.kendall_tau(t, vs), q.kendall_tau(t, acs)
+    return {
+        "tau_var": _r(tv),
+        "tau_ac1": _r(ta),
+        "ews_score": _r((tv + ta) / 2),
+        "imbalance_24h": _r(statistics.fmean(x[-24:])),
+    }
+
+
 @dataclass(frozen=True)
 class ToolSpec:
     fn: Callable
@@ -202,6 +240,10 @@ REGISTRY = {
     "volfc_stats": ToolSpec(volfc_stats, "Realized vol (Yang-Zhang and close-to-close, 7d) vs GARCH(1,1) and HAR next-24h forecasts."),
     "regime_stats": ToolSpec(regime_stats, "Variance ratio test and Hurst exponent on 30 days of hourly returns."),
     "oi_check": ToolSpec(oi_check, "Checks open interest against traded volume for misreporting."),
+    "changepoint_stats": ToolSpec(changepoint_stats, "Bayesian change-point detection on 14 days of hourly returns: "
+                                                     "probability volatility changed in the last 24h, most likely hours since the last change."),
+    "flow_stats": ToolSpec(flow_stats, "Early-warning trend in taker order-flow imbalance: Kendall tau of rolling variance "
+                                       "and lag-1 autocorrelation over 14 days."),
 }
 
 

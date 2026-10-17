@@ -368,3 +368,115 @@ def stationary_bootstrap(n: int, mean_block: float, rng) -> list[int]:
         out.append(i)
         i = rng.randrange(n) if rng.random() < p else (i + 1) % n
     return out
+
+
+# ---------------------------------------------------------------- change points (BOCPD)
+def bocpd_var(x: Sequence[float], hazard_h: float = 250.0, alpha0: float = 2.0, r_max: Optional[int] = None) -> list[float]:
+    """Bayesian online change-point detection (Adams & MacKay 2007) for a change in VARIANCE of a
+    zero-mean series (hourly returns). Each run segment has unknown precision with a Gamma(alpha, beta)
+    prior; the predictive is Student-t with 2*alpha degrees of freedom. The series is scaled by its own
+    standard deviation first, and beta0 = alpha0 - 1 so the prior variance has mean 1.
+    Returns the posterior over the current run length (index r = hours since the last change)."""
+    n = len(x)
+    if n == 0:
+        return [1.0]
+    s = statistics.pstdev(x) or 1.0
+    z = [v / s for v in x]
+    r_max = r_max or n
+    h = 1.0 / hazard_h
+    beta0 = alpha0 - 1.0
+    # alpha depends only on run length: alpha_r = alpha0 + r/2, so the t constants can be precomputed
+    consts = []
+    for r in range(r_max + 1):
+        nu = 2 * alpha0 + r
+        consts.append(math.lgamma((nu + 1) / 2) - math.lgamma(nu / 2) - 0.5 * math.log(nu * math.pi))
+    probs, betas = [1.0], [beta0]
+    for v in z:
+        v2 = v * v
+        grow, cp = [], 0.0
+        for r, (p, b) in enumerate(zip(probs, betas)):
+            a = alpha0 + r / 2
+            nu = 2 * alpha0 + r
+            s2 = b / a
+            lp = consts[r] - 0.5 * math.log(s2) - (nu + 1) / 2 * math.log1p(v2 / (nu * s2))
+            w = p * math.exp(lp)
+            grow.append(w * (1 - h))
+            cp += w * h
+        probs = [cp] + grow
+        betas = [beta0] + [b + v2 / 2 for b in betas]
+        if len(probs) > r_max + 1:
+            probs, betas = probs[:r_max + 1], betas[:r_max + 1]
+        tot = sum(probs)
+        probs = [p / tot for p in probs] if tot > 0 else [1.0] + [0.0] * (len(probs) - 1)
+    return probs
+
+
+def kendall_tau(xs: Sequence[float], ys: Sequence[float]) -> float:
+    """Kendall's tau-a (ties count as neither concordant nor discordant)."""
+    n = len(xs)
+    if n < 2:
+        return 0.0
+    c = d = 0
+    for i in range(n):
+        for j in range(i + 1, n):
+            s = (xs[i] - xs[j]) * (ys[i] - ys[j])
+            if s > 0:
+                c += 1
+            elif s < 0:
+                d += 1
+    return (c - d) / (n * (n - 1) / 2)
+
+
+def lag1_autocorr(xs: Sequence[float]) -> float:
+    m = statistics.fmean(xs)
+    den = sum((v - m) ** 2 for v in xs)
+    if den == 0:
+        return 0.0
+    return sum((xs[i] - m) * (xs[i - 1] - m) for i in range(1, len(xs))) / den
+
+
+# ---------------------------------------------------------------- logistic regression (meta-labeling)
+def _solve(A: list[list[float]], b: list[float]) -> list[float]:
+    """Gaussian elimination with partial pivoting (small dense systems)."""
+    n = len(b)
+    M = [row[:] + [b[i]] for i, row in enumerate(A)]
+    for c in range(n):
+        piv = max(range(c, n), key=lambda r: abs(M[r][c]))
+        if abs(M[piv][c]) < 1e-12:
+            raise ValueError("singular system")
+        M[c], M[piv] = M[piv], M[c]
+        for r in range(n):
+            if r != c and M[r][c] != 0:
+                f = M[r][c] / M[c][c]
+                M[r] = [x - f * y for x, y in zip(M[r], M[c])]
+    return [M[i][n] / M[i][i] for i in range(n)]
+
+
+def logistic_fit(X: Sequence[Sequence[float]], y: Sequence[int], l2: float = 1.0, iters: int = 25) -> list[float]:
+    """L2-regularized logistic regression by Newton-Raphson (IRLS). X rows include the intercept column;
+    the intercept (column 0) is not penalized."""
+    k = len(X[0])
+    w = [0.0] * k
+    for _ in range(iters):
+        g = [l2 * w[j] if j else 0.0 for j in range(k)]
+        Hm = [[(l2 if (i == j and i) else 0.0) for j in range(k)] for i in range(k)]
+        for row, t in zip(X, y):
+            p = expit(sum(a * b for a, b in zip(w, row)))
+            e, s = p - t, max(p * (1 - p), 1e-9)
+            for i in range(k):
+                g[i] += e * row[i]
+                ri = row[i] * s
+                for j in range(i, k):
+                    Hm[i][j] += ri * row[j]
+        for i in range(k):
+            for j in range(i):
+                Hm[i][j] = Hm[j][i]
+        step = _solve(Hm, g)
+        w = [a - b for a, b in zip(w, step)]
+        if max(abs(v) for v in step) < 1e-8:
+            break
+    return w
+
+
+def logistic_predict(w: Sequence[float], row: Sequence[float]) -> float:
+    return expit(sum(a * b for a, b in zip(w, row)))

@@ -35,9 +35,14 @@ THRESHOLDS = {
     "volfc_falling": 0.8,
     "regime_z": 2.0,
     "oi_suspect_frac": 0.05,
+    "cp_fresh_prob": 0.5,
+    "cp_recent_h": 168.0,
+    "ews_warning": 0.5,
+    "ews_elevated": 0.25,
 }
 
-TOPICS = ("funding", "trend", "vol", "carry", "xvenue", "liq", "volfc", "regime", "oi_check")
+TOPICS = ("funding", "trend", "vol", "carry", "xvenue", "liq", "volfc", "regime", "oi_check", "changepoint", "flow")
+# changepoint and flow are context: reported and verified, but no allocation rule reads them
 SLEEVE_A = ("funding", "carry", "xvenue", "liq", "oi_check")
 SLEEVE_B = ("trend", "vol", "volfc", "regime", "oi_check")
 
@@ -45,6 +50,7 @@ TOPIC_TOOL = {
     "funding": "funding_stats", "trend": "trend_stats", "vol": "vol_stats",
     "carry": "carry_stats", "xvenue": "xvenue_stats", "liq": "liq_stats",
     "volfc": "volfc_stats", "regime": "regime_stats", "oi_check": "oi_check",
+    "changepoint": "changepoint_stats", "flow": "flow_stats",
 }
 TOPIC_METRICS = {
     "funding": ("annualized_pct", "positive_frac"),
@@ -56,6 +62,8 @@ TOPIC_METRICS = {
     "volfc": ("yz_vol_pct", "cc_vol_pct", "garch_vol_pct", "har_vol_pct", "forecast_ratio"),
     "regime": ("vr_24", "vr_z", "hurst"),
     "oi_check": ("violation_frac", "max_excess_ratio", "oi_change_7d_pct"),
+    "changepoint": ("cp_prob_24h", "run_length_map", "run_length_mean"),
+    "flow": ("tau_var", "tau_ac1", "ews_score", "imbalance_24h"),
 }
 LABELS = {
     "funding": ("candidate", "neutral", "avoid"),
@@ -67,12 +75,16 @@ LABELS = {
     "volfc": ("rising", "falling", "flat"),
     "regime": ("trending", "mean_reverting", "random_walk"),
     "oi_check": ("clean", "suspect", "unreliable"),
+    "changepoint": ("fresh_break", "recent_break", "stable"),
+    "flow": ("warning", "elevated", "calm"),
 }
 # Hard bounds the brief gate enforces on top of "finite number".
 RANGES = {
     "positive_frac": (0.0, 1.0), "touch_prob_24h": (0.0, 1.0), "touch_prob_168h": (0.0, 1.0),
     "violation_frac": (0.0, 1.0), "liq_distance_pct": (0.0, 100.0), "hurst": (-1.0, 2.0), "mc_liq_prob": (0.0, 1.0),
     "breakeven_h": (0.0, 9999.0), "half_life_h": (0.0, 9999.0), "vr_24": (0.0, 100.0), "touch_prob_168h_fat": (0.0, 1.0),
+    "cp_prob_24h": (0.0, 1.0), "run_length_map": (0.0, 10000.0), "run_length_mean": (0.0, 10000.0),
+    "tau_var": (-1.0, 1.0), "tau_ac1": (-1.0, 1.0), "ews_score": (-1.0, 1.0), "imbalance_24h": (-1.0, 1.0),
 }
 
 T = THRESHOLDS
@@ -131,10 +143,21 @@ def label_oi(m):
     return "clean" if f == 0 else "suspect" if f < T["oi_suspect_frac"] else "unreliable"
 
 
+def label_changepoint(m):
+    if m["cp_prob_24h"] >= T["cp_fresh_prob"]:
+        return "fresh_break"
+    return "recent_break" if m["run_length_map"] < T["cp_recent_h"] else "stable"
+
+
+def label_flow(m):
+    e = m["ews_score"]
+    return "warning" if e >= T["ews_warning"] else "elevated" if e >= T["ews_elevated"] else "calm"
+
+
 LABELERS = {
     "funding": label_funding, "trend": label_trend, "vol": label_vol, "carry": label_carry,
     "xvenue": label_xvenue, "liq": label_liq, "volfc": label_volfc, "regime": label_regime,
-    "oi_check": label_oi,
+    "oi_check": label_oi, "changepoint": label_changepoint, "flow": label_flow,
 }
 
 _RULES_TEXT = {
@@ -149,6 +172,8 @@ _RULES_TEXT = {
     "volfc": f"'rising' if forecast_ratio>={T['volfc_rising']}, 'falling' if <={T['volfc_falling']}, else 'flat'.",
     "regime": f"'trending' if vr_z>={T['regime_z']}, 'mean_reverting' if vr_z<=-{T['regime_z']}, else 'random_walk'.",
     "oi_check": f"'clean' if violation_frac==0, 'suspect' if <{T['oi_suspect_frac']}, else 'unreliable'.",
+    "changepoint": f"'fresh_break' if cp_prob_24h>={T['cp_fresh_prob']}; 'recent_break' if run_length_map<{T['cp_recent_h']}; else 'stable'.",
+    "flow": f"'warning' if ews_score>={T['ews_warning']}, 'elevated' if >={T['ews_elevated']}, else 'calm'.",
 }
 
 
@@ -247,6 +272,8 @@ PERTURBATIONS = {
     "volfc": {"garch_window": [360, 1440]},
     "regime": {"q_": [12, 48]},
     "oi_check": {"window": [72, 336]},
+    "changepoint": {"hazard_h": [100.0, 1000.0]},
+    "flow": {"window": [24, 96]},
 }
 
 
@@ -273,6 +300,9 @@ LABEL_MARGIN = {
     "vol": lambda m: _near(m["vol_ratio"], (T["vol_contract"], T["vol_expand"]), 0.5),
     "volfc": lambda m: _near(m["forecast_ratio"], (T["volfc_falling"], T["volfc_rising"]), 0.3),
     "regime": lambda m: _near(m["vr_z"], (-T["regime_z"], T["regime_z"]), 2.0),
+    "changepoint": lambda m: min(_near(m["cp_prob_24h"], (T["cp_fresh_prob"],), 0.25),
+                                 _near(m["run_length_map"], (T["cp_recent_h"],), 72.0)),
+    "flow": lambda m: _near(m["ews_score"], (T["ews_elevated"], T["ews_warning"]), 0.25),
 }
 
 # topics whose stability is measured by resampling (volfc is left out: one GARCH fit per resample is too slow)

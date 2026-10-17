@@ -89,6 +89,40 @@ def join_oi_volume(oi: list[tuple], candles: list[tuple]) -> list[tuple]:
     return [(ts - 3600, level, vol[ts - 3600]) for ts, level in oi if ts - 3600 in vol]
 
 
+def parse_taker(rows: list) -> list[tuple]:
+    """takerlongshortRatio -> [(ts_s, buy_vol, sell_vol)]. The row's timestamp is stored as the bar's open time:
+    if Binance stamps the period end instead, the data only becomes visible an hour later than it could
+    (conservative), never earlier."""
+    seen = {int(r["timestamp"]) // 1000: (float(r["buyVol"]), float(r["sellVol"])) for r in rows}
+    return [(t, b, s_) for t, (b, s_) in sorted(seen.items())]
+
+
+def parse_premium_index(d: dict, interval_h: float) -> list[tuple]:
+    """premiumIndex -> [(ts_s, 'binance', predicted_rate, interval_h, next_ts_s)]. lastFundingRate is the running
+    estimate of the rate that settles at nextFundingTime. Only the moment of export is available: Binance keeps no
+    history of its predictions, so older cut-offs of a live snapshot have no predicted rate."""
+    if not isinstance(d, dict) or "lastFundingRate" not in d:
+        return []
+    return [(int(d["time"]) // 1000, "binance", float(d["lastFundingRate"]), float(interval_h), int(d["nextFundingTime"]) // 1000)]
+
+
+def parse_hl_predicted(rows, now_ms: int) -> dict:
+    """predictedFundings -> {coin: (ts_s, 'hyperliquid', rate, interval_h, next_ts_s)} from the HlPerp entry."""
+    out = {}
+    if not isinstance(rows, list):
+        return out
+    for item in rows:
+        try:
+            coin, venues = item[0], item[1]
+            for name, info in venues:
+                if name == "HlPerp" and info:
+                    out[coin] = (now_ms // 1000, "hyperliquid", float(info["fundingRate"]),
+                                 float(info.get("fundingIntervalHours", 1)), int(info["nextFundingTime"]) // 1000)
+        except (TypeError, ValueError, KeyError, IndexError):
+            continue
+    return out
+
+
 def parse_hl_funding(rows: list) -> list[tuple]:
     return sorted({int(r["time"]) // 1000: float(r["fundingRate"]) for r in rows}.items())
 
@@ -136,10 +170,19 @@ def fetch_symbol(symbol: str, hours: int, now_ms: int, fetch: Fetch = http_fetch
             break
         cursor = last + 1
         time.sleep(pause)
+    tk = fetch(_q("/futures/data/takerlongshortRatio", symbol=symbol, period="1h", limit=500), None)
+    time.sleep(pause)
+    pi = fetch(_q("/fapi/v1/premiumIndex", symbol=symbol), None)
+    time.sleep(pause)
+    funding = parse_funding(fr)
+    from .quant import infer_interval_h
+    interval = infer_interval_h([t for t, _ in funding]) if len(funding) > 2 else 8.0
     candles = parse_klines(kl, now_ms)[-hours:]
     return {
+        "taker": parse_taker(tk if isinstance(tk, list) else []),
+        "predicted": parse_premium_index(pi, interval),
         "candles": candles,
-        "funding": parse_funding(fr),
+        "funding": funding,
         "premium": parse_premium(pr, now_ms)[-hours:],
         "oi": join_oi_volume(parse_oi(oi), candles),
         "funding_hl": parse_hl_funding(hl),
@@ -158,8 +201,17 @@ def export_snapshot(path: str, universe: dict, hours: int = 1440, fetch: Fetch =
     db = sqlite3.connect(tmp)
     db.executescript(SCHEMA)
     counts = {}
+    try:
+        hl_pred = parse_hl_predicted(fetch(HYPERLIQUID, {"type": "predictedFundings"}), now_ms)
+    except Exception:  # optional data: a failure here must not lose the export
+        hl_pred = {}
     for sym in trading_symbols(universe):
         d = fetch_symbol(sym, hours, now_ms, fetch, pause)
+        coin = HL_COIN_OVERRIDES.get(sym, sym.removesuffix("USDT"))
+        if coin in hl_pred:
+            d["predicted"] = d["predicted"] + [hl_pred[coin]]
+        db.executemany("INSERT INTO taker VALUES (?,?,?,?)", [(sym, *r) for r in d["taker"]])
+        db.executemany("INSERT INTO predicted_funding VALUES (?,?,?,?,?,?)", [(sym, *r) for r in d["predicted"]])
         db.executemany("INSERT INTO candles VALUES (?,?,?,?,?,?,?)", [(sym, *c) for c in d["candles"]])
         db.executemany("INSERT INTO funding VALUES (?,?,?)", [(sym, *r) for r in d["funding"]])
         db.executemany("INSERT INTO premium VALUES (?,?,?)", [(sym, *r) for r in d["premium"]])

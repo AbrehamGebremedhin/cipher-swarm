@@ -54,7 +54,16 @@ def _norm_sf(x: float) -> float:
 
 
 # ---------------------------------------------------------------- baselines
-def fund_hi(snap: Snapshot, sym: str) -> dict:
+def predicted_next(snap: Snapshot, sym: str, venue: str = "binance") -> Optional[tuple]:
+    """Latest predicted rate for a settlement that has not happened yet: (rate, next_ts, observed_ts)."""
+    rows = [r for r in snap.predicted_funding(sym, 48) if r[1] == venue]
+    if not rows:
+        return None
+    ts, _, rate, _, next_ts = rows[-1]
+    return (rate, next_ts, ts) if next_ts > snap.as_of else None
+
+
+def fund_hi(snap: Snapshot, sym: str, use_predicted: bool = True) -> dict:
     rows = snap.funding(sym, 1442)
     if len(rows) < 30:
         raise NotEnoughData(f"{sym}: funding history too short")
@@ -62,13 +71,28 @@ def fund_hi(snap: Snapshot, sym: str) -> dict:
     rates = [r for _, r in rows]
     mu, b, sd = q.ar1_fit(rates)
     k = max(1, round(72 / interval))
-    m, s = q.ar1_mean_forecast(rates[-1], mu, b, sd, k)
+    pred = predicted_next(snap, sym) if use_predicted else None
+    if pred and k > 1 and pred[1] <= snap.as_of + 72 * H:
+        # The first settlement in the window is mostly known: the venue's running estimate converges to it as the
+        # interval elapses, so its uncertainty is the AR innovation scaled by the share of the interval still to go.
+        x1 = pred[0]
+        frac = min(1.0, max(0.0, (pred[1] - snap.as_of) / (interval * H)))
+        m_rest, s_rest = q.ar1_mean_forecast(x1, mu, b, sd, k - 1)
+        prop = 1 + (b * (1 - b ** (k - 1)) / (1 - b) if abs(b) < 1 else k - 1)  # how x1's error carries forward
+        m = (x1 + (k - 1) * m_rest) / k
+        s = math.sqrt(((k - 1) * s_rest) ** 2 + (sd * frac * prop) ** 2) / k
+        src = "predicted+ar1"
+    else:
+        m, s = q.ar1_mean_forecast(rates[-1], mu, b, sd, k)
+        src = "ar1"
     thr_apr = q.amortized_cost_apr_pct(COSTS["round_trip_bps"], COSTS["hold_days"])
     thr_rate = thr_apr / 100 / (24 * ANN_DAYS / interval)
     p = (1.0 if m >= thr_rate else 0.0) if s <= 0 else _norm_sf((thr_rate - m) / s)
+    ctx = {"ar1_b": round(b, 4), "forecast_apr_pct": round(m * 24 * ANN_DAYS / interval * 100, 4), "source": src}
+    if pred:
+        ctx["predicted_next_apr_pct"] = round(pred[0] * 24 * ANN_DAYS / interval * 100, 4)
     return {"p": p, "params": {"interval_h": interval, "thr_apr_pct": round(thr_apr, 6)},
-            "context": {"ar1_b": round(b, 4), "forecast_apr_pct": round(m * 24 * ANN_DAYS / interval * 100, 4)},
-            "text_args": {"thr": thr_apr}}
+            "context": ctx, "text_args": {"thr": thr_apr}}
 
 
 def up_7d(snap: Snapshot, sym: str) -> dict:
@@ -138,9 +162,10 @@ def liq_touch_7d(snap: Snapshot, sym: str) -> dict:
 BASELINES = {"fund_hi": fund_hi, "up_7d": up_7d, "vol_up_24h": vol_up_24h, "liq_touch_7d": liq_touch_7d}
 
 
-def quant_forecast(snap: Snapshot, sym: str, qtype: str, rm_offset: float = 0.0) -> dict:
+def quant_forecast(snap: Snapshot, sym: str, qtype: str, rm_offset: float = 0.0, use_predicted: bool = True) -> dict:
     fn = BASELINES[qtype]
-    out = fn(snap, sym, rm_offset) if qtype == "vol_up_24h" else fn(snap, sym)
+    out = (fn(snap, sym, rm_offset) if qtype == "vol_up_24h" else fn(snap, sym, use_predicted) if qtype == "fund_hi"
+           else fn(snap, sym))
     p = min(0.99, max(0.01, out["p"]))
     rec = {"qid": f"{sym}:{qtype}", "symbol": sym, "qtype": qtype, "t0": snap.as_of,
            "horizon_h": QTYPES[qtype]["horizon_h"], "params": out["params"], "p_quant": round(p, 6),
