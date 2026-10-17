@@ -52,9 +52,12 @@ def _est_tokens(*parts) -> int:
 # ---------------------------------------------------------------- mock
 class MockLLM:
     def __init__(self, latency_s: float = 0.0, hallucinate_p: float = 0.0, loop_p: float = 0.0,
-                 malformed_p: float = 0.0, seed: int = 0, decoy_symbol: str = "AXSUSDT"):
+                 malformed_p: float = 0.0, seed: int = 0, decoy_symbol: str = "AXSUSDT", name: str = "mock",
+                 forecast_bias: float = 0.04, forecast_noise: float = 0.08):
         self.latency_s, self.seed, self.decoy = latency_s, seed, decoy_symbol
         self.p = {"hallucinate": hallucinate_p, "loop": loop_p, "malformed": malformed_p}
+        self.agent = name
+        self.f_bias, self.f_noise = forecast_bias, forecast_noise
 
     def complete(self, messages, tools, meta) -> LLMResponse:
         if self.latency_s:
@@ -62,6 +65,10 @@ class MockLLM:
         task = json.loads(messages[1]["content"])
         if task.get("task") in ("challenge", "defend"):
             out = self._debate(task, messages, meta)
+            out.tokens = _est_tokens(messages, out.to_dict())
+            return out
+        if task.get("task") == "forecast":
+            out = self._forecast(task, messages, meta)
             out.tokens = _est_tokens(messages, out.to_dict())
             return out
         topic = task["topic"]
@@ -107,6 +114,19 @@ class MockLLM:
         out.tokens = _est_tokens(messages, out.to_dict())
         return out
 
+
+    def _forecast(self, task, messages, meta) -> "LLMResponse":
+        """Forecaster persona: baseline plus a fixed lean toward 'yes' (LLMs show acquiescence bias) and noise.
+        Faults: an invalid probability, which the forecast role rejects and retries."""
+        rng = random.Random(f"{self.seed}:{self.agent}:{meta['idem_key']}:{meta['attempt']}")
+        tool_msgs = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
+        if not tool_msgs:
+            return LLMResponse(None, [ToolCall("c0", "context", {"qid": task["qid"]})])
+        base = tool_msgs[0]["data"]["p_quant"]
+        if rng.random() < self.p["hallucinate"]:
+            return LLMResponse(json.dumps({"p": 1.7, "why": "very likely"}), [])
+        p = min(0.99, max(0.01, base + self.f_bias + rng.gauss(0, self.f_noise)))
+        return LLMResponse(json.dumps({"p": round(p, 4), "why": "baseline adjusted for recent context"}), [])
 
     def _debate(self, task, messages, meta) -> "LLMResponse":
         """Challenger and defender behaviour. Faults: off-list challenge, fake citation (wrong event or wrong
@@ -174,6 +194,7 @@ class DeepSeekLLM:
         # As of Oct 2026 DeepSeek's pricing page lists `deepseek-flash` (V4.1-Flash) and `deepseek-v4-pro`;
         # both support tool calls and default to thinking mode. Override with SWARM_DEEPSEEK_MODEL.
         self.model = model or os.environ.get("SWARM_DEEPSEEK_MODEL", "deepseek-flash")
+        self.agent = f"deepseek:{self.model}"
         self.url, self.timeout = base_url.rstrip("/") + "/chat/completions", timeout
         self.key = os.environ["DEEPSEEK_API_KEY"]
 
@@ -214,6 +235,10 @@ def make_llm() -> object:
 class GuardedLLM:
     """Every model call passes here: kill switch, lease-loss cancel, per-task and per-run budgets, trace."""
 
+    @property
+    def agent(self) -> str:
+        return getattr(self.llm, "agent", "unknown")
+
     def __init__(self, llm, store: Store, claim: Claim, worker: str, budget: TaskBudget, cancel: threading.Event):
         self.llm, self.store, self.claim, self.worker = llm, store, claim, worker
         self.budget, self.cancel = budget, cancel
@@ -230,7 +255,8 @@ class GuardedLLM:
             raise BudgetExceeded(f"max_calls={self.budget.max_calls}")
         if time.time() - self.t0 > self.budget.max_wall_s:
             raise BudgetExceeded(f"max_wall_s={self.budget.max_wall_s}")
-        meta = {"idem_key": self.claim.idem_key, "attempt": self.claim.attempt, "idx": self.calls}
+        meta = {"idem_key": self.claim.idem_key, "attempt": self.claim.attempt, "idx": self.calls,
+                "agent": getattr(self.llm, "agent", "unknown")}
         resp = self.llm.complete(messages, tools, meta)
         self.calls += 1
         self.tokens += resp.tokens

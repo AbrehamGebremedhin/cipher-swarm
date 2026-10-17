@@ -71,7 +71,7 @@ LABELS = {
 # Hard bounds the brief gate enforces on top of "finite number".
 RANGES = {
     "positive_frac": (0.0, 1.0), "touch_prob_24h": (0.0, 1.0), "touch_prob_168h": (0.0, 1.0),
-    "violation_frac": (0.0, 1.0), "liq_distance_pct": (0.0, 100.0), "hurst": (-1.0, 2.0),
+    "violation_frac": (0.0, 1.0), "liq_distance_pct": (0.0, 100.0), "hurst": (-1.0, 2.0), "mc_liq_prob": (0.0, 1.0),
     "breakeven_h": (0.0, 9999.0), "half_life_h": (0.0, 9999.0), "vr_24": (0.0, 100.0), "touch_prob_168h_fat": (0.0, 1.0),
 }
 
@@ -170,25 +170,34 @@ ALLOC = {
     "stress_limit_pct": 10.0,  # worst scenario loss limit, % of capital
     "min_effective_n": 4.0,
     "max_cluster_frac": 0.5,   # largest correlated cluster, share of deployed capital
+    "mc_es99_limit_pct": 12.0, # 7-day ES99 from Monte Carlo paths, % of capital
+    "mc_paths": 400,
 }
 STRESS = {
     "crash": -0.30, "squeeze": 0.40,          # instantaneous price shocks
     "basis_crash": -0.01, "basis_squeeze": 0.02,  # perp premium change in each shock
     "liq_penalty": 0.015,                     # loss on a liquidated perp leg, fraction of its notional
     "flip_rate": -0.0003, "flip_periods": 21,  # funding flips negative for 7 days
+    # October 2025 lessons (FTI): ADL closed profitable hedged shorts, a collateral stablecoin was
+    # repriced ~35% on one venue, and top-of-book depth fell >90%.
+    "adl_at": -0.15,                          # the short perp leg is auto-deleveraged here during the crash
+    "collateral_haircut": 0.10,               # one venue marks the margin stablecoin down; USDe hit ~35% in Oct 2025,
+                                              # so use 0.35 if margin sits in a yield-bearing synthetic stablecoin
+    "exit_cost": 0.02,                        # cost to unwind each leg through a collapsed order book
 }
 ALLOC_METHODS = ("equal", "inv_vol", "risk_parity", "kelly_carry")
 
-RISK_TOPICS = ("es", "stress", "conc")
-RISK_TOPIC_TOOL = {"es": "risk_es", "stress": "risk_stress", "conc": "risk_conc"}
+RISK_TOPICS = ("es", "stress", "conc", "mc")
+RISK_TOPIC_TOOL = {"es": "risk_es", "stress": "risk_stress", "conc": "risk_conc", "mc": "risk_mc"}
 RISK_TOPIC_METRICS = {
     "es": ("vol_ann_pct", "es95_daily_pct", "es99_daily_pct"),
-    "stress": ("crash_loss_pct", "squeeze_loss_pct", "squeeze_reversal_loss_pct", "flip_loss_pct", "worst_loss_pct",
-               "liquidated_legs"),
+    "stress": ("crash_loss_pct", "squeeze_loss_pct", "squeeze_reversal_loss_pct", "flip_loss_pct", "adl_loss_pct",
+               "collateral_loss_pct", "exit_cost_pct", "worst_loss_pct", "liquidated_legs"),
+    "mc": ("mc_var99_7d_pct", "mc_es99_7d_pct", "mc_liq_prob", "mc_paths"),
     "conc": ("deployed_pct", "max_weight_pct", "effective_n", "max_cluster_pct"),
 }
 RISK_LABELS = {"es": ("within", "breach"), "stress": ("within", "breach"),
-               "conc": ("diversified", "concentrated", "empty")}
+               "conc": ("diversified", "concentrated", "empty"), "mc": ("within", "breach")}
 
 
 def label_es(m):
@@ -206,12 +215,17 @@ def label_conc(m):
     return "diversified" if ok else "concentrated"
 
 
-RISK_LABELERS = {"es": label_es, "stress": label_stress, "conc": label_conc}
+def label_mc(m):
+    return "within" if m["mc_es99_7d_pct"] <= ALLOC["mc_es99_limit_pct"] else "breach"
+
+
+RISK_LABELERS = {"es": label_es, "stress": label_stress, "conc": label_conc, "mc": label_mc}
 _RULES_TEXT.update({
     "es": f"'within' if es99_daily_pct<={ALLOC['es99_limit_pct']}, else 'breach'.",
     "stress": f"'within' if worst_loss_pct<={ALLOC['stress_limit_pct']}, else 'breach'.",
     "conc": f"'empty' if deployed_pct==0; 'diversified' if effective_n>={ALLOC['min_effective_n']} and "
             f"max_cluster_pct<={ALLOC['max_cluster_frac'] * 100}; else 'concentrated'.",
+    "mc": f"'within' if mc_es99_7d_pct<={ALLOC['mc_es99_limit_pct']}, else 'breach'.",
 })
 
 # Combined maps for code that handles both market and risk topics (mock LLM, agents).

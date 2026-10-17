@@ -15,9 +15,11 @@ from .store import Store
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def _spawn(db, run_id, wid, snapshot, universe_path, lease_s, env, roles=None):
+def _spawn(db, run_id, wid, snapshot, universe_path, lease_s, env, roles=None, cutoff=None):
     cmd = [sys.executable, "-m", "cipher_swarm.worker", "--db", db, "--run", run_id, "--id", wid,
            "--snapshot", snapshot, "--lease", str(lease_s)]
+    if cutoff is not None:
+        cmd += ["--cutoff", repr(float(cutoff))]
     if roles:
         cmd += ["--roles", roles]
     if universe_path:
@@ -28,7 +30,8 @@ def _spawn(db, run_id, wid, snapshot, universe_path, lease_s, env, roles=None):
 def run_swarm(db: str, run_id: str, n_workers: int, snapshot: str, universe_path: Optional[str] = None,
               env_extra: Optional[dict] = None, chaos_kill_mean_s: Optional[float] = None, chaos_seed: int = 0,
               timeout_s: float = 300.0, lease_s: float = 10.0, max_restarts: int = 200,
-              ledger_spec: Optional[str] = None, ledger_env: Optional[dict] = None) -> dict:
+              ledger_spec: Optional[str] = None, ledger_env: Optional[dict] = None,
+              cutoff: Optional[float] = None) -> dict:
     """ledger_spec (e.g. 'local:/x/ledger.db' or 'hedera:testnet') gives every worker read access and starts one
     extra anchor worker with write access. ledger_env (e.g. Hedera operator key) is passed ONLY to that worker."""
     store = Store(db)
@@ -50,8 +53,8 @@ def run_swarm(db: str, run_id: str, n_workers: int, snapshot: str, universe_path
         seq += 1
         wid = f"{'anchor' if kind == 'anchor' else 'w'}{seq}"
         kinds[wid] = kind
-        procs[wid] = (_spawn(db, run_id, wid, snapshot, universe_path, lease_s, anchor_env, roles="anchor")
-                      if kind == "anchor" else _spawn(db, run_id, wid, snapshot, universe_path, lease_s, env))
+        procs[wid] = (_spawn(db, run_id, wid, snapshot, universe_path, lease_s, anchor_env, roles="anchor", cutoff=cutoff)
+                      if kind == "anchor" else _spawn(db, run_id, wid, snapshot, universe_path, lease_s, env, cutoff=cutoff))
 
     for _ in range(n_workers):
         spawn()

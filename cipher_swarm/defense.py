@@ -47,12 +47,12 @@ def ck(cell: str, what: str) -> str:
     return f"{what}:{cell}"
 
 
-def plan_children(allocate: bool) -> list:
+def plan_children(allocate: bool, forecast: bool = False) -> list:
     deps = ["synth"] + (["alloc_report"] if allocate else [])
     return [
         {"idem_key": "anchor:research", "role": "anchor", "payload": {"kind": "research"}, "deps": deps,
          "dep_policy": "all_terminal", "priority": 6},
-        {"idem_key": "defense_plan", "role": "defense_plan", "payload": {}, "deps": deps + ["anchor:research"],
+        {"idem_key": "defense_plan", "role": "defense_plan", "payload": {"forecast": forecast}, "deps": deps + ["anchor:research"],
          "dep_policy": "all_terminal", "priority": 6},
     ]
 
@@ -95,7 +95,8 @@ def defense_plan(claim, ctx):
                  "payload": {"cells": cells, "skipped_reason": None if cells else
                              ("research anchor failed" if not anchored else "nothing funded to defend")},
                  "deps": judges, "dep_policy": "all_terminal", "priority": 9})
-    final_deps = ["defense_report", "synth"] + (["alloc_report"] if rep_dep else [])
+    final_deps = ["defense_report", "synth"] + (["alloc_report"] if rep_dep else []) + \
+        (["forecast_report"] if claim.payload.get("forecast") else [])
     kids.append({"idem_key": "anchor:final", "role": "anchor", "payload": {"kind": "final"}, "deps": final_deps,
                  "dep_policy": "all_terminal", "priority": 10})
     return r.Outcome({"cells": cells}, kids)
@@ -358,8 +359,11 @@ def anchor(claim, ctx):
         from .runtime import get_allocation
         brief, alloc = _brief(ctx, claim.run_id), get_allocation(ctx.store, claim.run_id)
         d = claim.deps.get("defense_report")
+        fr = claim.deps.get("forecast_report")
         extra = {"brief_digest": brief["digest"] if brief else None, "alloc_digest": alloc["digest"] if alloc else None,
                  "defense_digest": d["result"]["report"]["digest"] if d and d["status"] == "done" else None}
+        if fr is not None:
+            extra["forecast_digest"] = fr["result"]["report"]["digest"] if fr["status"] == "done" else None
     try:
         rec = L.anchor_run(ctx.store, claim.run_id, ctx.ledger, topic, claim.payload["kind"], extra)
     except L.LedgerError as e:

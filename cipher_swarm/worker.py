@@ -29,6 +29,7 @@ class CrashLLM:
 
     def __init__(self, inner, p: float):
         self.inner, self.p = inner, p
+        self.agent = getattr(inner, "agent", "unknown")
 
     def complete(self, messages, tools, meta):
         if meta["idx"] == 1 and meta["attempt"] == 1 and zlib.crc32(meta["idem_key"].encode()) % 100 < self.p * 100:
@@ -39,12 +40,13 @@ class CrashLLM:
 class Worker:
     def __init__(self, db: str, worker_id: str, run_id: str, snapshot_path: str, universe: dict,
                  llm_factory: Callable[[], object] = make_llm, lease_s: float = 10.0, poll_s: float = 0.05,
-                 budget: Optional[TaskBudget] = None, roles_filter: Optional[list] = None, ledger=None):
+                 budget: Optional[TaskBudget] = None, roles_filter: Optional[list] = None, ledger=None,
+                 cutoff: Optional[float] = None):
         self.store = Store(db)
         self.roles_filter = roles_filter
         self.ledger = ledger if ledger is not None else ledger_from_env()
         self.id, self.run_id = worker_id, run_id
-        self.snap = Snapshot(snapshot_path)
+        self.snap = Snapshot(snapshot_path, cutoff=cutoff)
         self.universe = universe
         self.llm_factory = llm_factory
         self.lease_s, self.poll_s = lease_s, poll_s
@@ -113,9 +115,11 @@ def main(argv=None):
     ap.add_argument("--universe", default=None)
     ap.add_argument("--lease", type=float, default=10.0)
     ap.add_argument("--roles", default=None, help="comma list of roles this worker may claim (default: all but anchor)")
+    ap.add_argument("--cutoff", type=float, default=None, help="point-in-time view of the snapshot (epoch seconds)")
     a = ap.parse_args(argv)
     rf = a.roles.split(",") if a.roles else roles.WORKER_ROLES
-    Worker(a.db, a.id, a.run, a.snapshot, load_universe(a.universe), lease_s=a.lease, roles_filter=rf).run()
+    Worker(a.db, a.id, a.run, a.snapshot, load_universe(a.universe), lease_s=a.lease, roles_filter=rf,
+           cutoff=a.cutoff).run()
     return 0
 
 

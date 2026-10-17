@@ -135,7 +135,13 @@ class TestRisk(Base):
         self.assertAlmostEqual(out["squeeze_loss_pct"], max(0, -squeeze) * 100, places=5)
         self.assertAlmostEqual(out["squeeze_reversal_loss_pct"], lost * 100, places=5)
         self.assertAlmostEqual(out["flip_loss_pct"], -n * STRESS["flip_rate"] * STRESS["flip_periods"] * 100, places=5)
-        self.assertAlmostEqual(out["worst_loss_pct"], lost * 100, places=5)
+        adl = n * (STRESS["adl_at"] - STRESS["crash"])                 # spot rides the rest of the crash unhedged
+        coll = (n / lev + 0.05 + 0.05) * STRESS["collateral_haircut"]    # carry margin + two 1x trend legs' margin
+        exitc = (2 * n + 0.05 + 0.05) * STRESS["exit_cost"]
+        self.assertAlmostEqual(out["adl_loss_pct"], adl * 100, places=5)
+        self.assertAlmostEqual(out["collateral_loss_pct"], coll * 100, places=5)
+        self.assertAlmostEqual(out["exit_cost_pct"], exitc * 100, places=5)
+        self.assertAlmostEqual(out["worst_loss_pct"], max(lost, adl, coll, exitc, max(0, -crash)) * 100, places=5)
 
     def test_squeeze_below_liquidation_stays_hedged(self):
         import cipher_swarm.allocation as mod
@@ -202,6 +208,32 @@ class TestRiskVerifier(Base):
 
     def test_missing_metric_not_ok(self):
         self.assertFalse(self.check(self.honest()[:-1])["ok"])
+
+
+class TestMonteCarlo(Base):
+    def test_deterministic_and_bounded(self):
+        p = self.props["equal"]
+        a, b = al.risk_mc(p, self.snap), al.risk_mc(p, self.snap)
+        self.assertEqual(a, b)
+        self.assertTrue(0 <= a["mc_liq_prob"] <= 1)
+        self.assertGreaterEqual(a["mc_es99_7d_pct"], a["mc_var99_7d_pct"])
+
+    def test_more_leverage_means_more_liquidations(self):
+        import cipher_swarm.rules as R
+        old = dict(R.LIQ)
+        try:
+            p = {"weights": {s: {"sleeve": "A", "direction": "carry", "weight": 0.1} for s in TRADING[:4]}}
+            R.LIQ["leverage"] = 10.0
+            hi = al.risk_mc(p, self.snap)["mc_liq_prob"]
+            R.LIQ["leverage"] = 2.0
+            lo = al.risk_mc(p, self.snap)["mc_liq_prob"]
+            self.assertGreater(hi, lo)
+        finally:
+            R.LIQ.clear()
+            R.LIQ.update(old)
+
+    def test_empty_proposal(self):
+        self.assertEqual(al.risk_mc({"weights": {}}, self.snap)["mc_es99_7d_pct"], 0.0)
 
 
 class TestReport(Base):

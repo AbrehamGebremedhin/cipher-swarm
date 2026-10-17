@@ -28,7 +28,15 @@ from . import quant as q
 from .rules import ALLOC, ALLOC_METHODS, LIQ, RISK_TOPIC_METRICS, RISK_LABELS, RISK_TOPICS, STRESS
 from .snapshot import Snapshot, trading_symbols, universe_digest
 
-DAYS = 59
+DAYS = 59  # default for snapshots of 60 days; history_days() uses more when the snapshot has it
+MAX_DAYS = 179
+
+
+def history_days(snap: Snapshot, syms) -> int:
+    syms = list(syms)
+    if not syms:
+        return DAYS
+    return max(20, min(MAX_DAYS, min(snap.hours_available(s) for s in syms) // 24 - 1))
 
 
 class AllocationError(Exception):
@@ -86,13 +94,14 @@ def trend_daily_returns(snap: Snapshot, sym: str, days: int = DAYS) -> list[floa
 
 
 def streams(snap: Snapshot, elig: dict) -> dict:
-    """Return per-unit-of-capital daily P&L series for every eligible position."""
+    """Return per-unit-of-capital daily P&L series for every eligible position (common length)."""
     k = notional_per_capital()
+    days = history_days(snap, list(elig["A"]) + [s for s, _ in elig["B"]])
     out = {}
     for sym in elig["A"]:
-        out[sym] = [k * x for x in carry_daily_pnl(snap, sym)]
+        out[sym] = [k * x for x in carry_daily_pnl(snap, sym, days)]
     for sym, direction in elig["B"]:
-        out[sym] = [direction * x for x in trend_daily_returns(snap, sym)]
+        out[sym] = [direction * x for x in trend_daily_returns(snap, sym, days)]
     return out
 
 
@@ -186,7 +195,8 @@ def portfolio_daily(proposal: dict, snap: Snapshot) -> list[float]:
     elig = {"A": [s for s, v in w.items() if v["sleeve"] == "A"],
             "B": [(s, 1 if v["direction"] == "long" else -1) for s, v in w.items() if v["sleeve"] == "B"]}
     series = streams(snap, elig)
-    return [sum(w[s]["weight"] * series[s][t] for s in w) for t in range(DAYS)]
+    days = len(next(iter(series.values())))
+    return [sum(w[s]["weight"] * series[s][t] for s in w) for t in range(days)]
 
 
 def expected_shortfall(pnl: list[float], level: float) -> float:
@@ -218,7 +228,8 @@ def risk_stress(proposal: dict, snap: Snapshot) -> dict:
     lev = LIQ["leverage"]
     d = q.short_liq_distance(lev, LIQ["maint_margin"])
     x = STRESS["squeeze"]
-    pnl = {"crash": 0.0, "squeeze": 0.0, "squeeze_reversal": 0.0, "flip": 0.0}
+    pnl = {"crash": 0.0, "squeeze": 0.0, "squeeze_reversal": 0.0, "flip": 0.0, "adl": 0.0, "collateral": 0.0,
+           "exit_cost": 0.0}
     liquidated = 0
     for v in proposal["weights"].values():
         w = v["weight"]
@@ -233,11 +244,18 @@ def risk_stress(proposal: dict, snap: Snapshot) -> dict:
             else:
                 pnl["squeeze"] += -n * STRESS["basis_squeeze"]
             pnl["flip"] += n * STRESS["flip_rate"] * STRESS["flip_periods"]
+            # ADL closes the profitable short at adl_at; the spot leg rides the rest of the crash unhedged
+            pnl["adl"] += -n * (STRESS["adl_at"] - STRESS["crash"])
+            pnl["collateral"] += -n / lev * STRESS["collateral_haircut"]
+            pnl["exit_cost"] += -2 * n * STRESS["exit_cost"]
         else:
             sign = 1 if v["direction"] == "long" else -1
             pnl["crash"] += w * sign * STRESS["crash"]
+            pnl["adl"] += w * sign * STRESS["crash"]
             pnl["squeeze"] += w * sign * x
-    losses = {f"{k_}_loss_pct": round(max(0.0, -y) * 100, 6) for k_, y in pnl.items()}
+            pnl["collateral"] += -w * STRESS["collateral_haircut"]  # a 1x perp posts its full notional as margin
+            pnl["exit_cost"] += -w * STRESS["exit_cost"]
+    losses = {(f"{k_}_pct" if k_ == "exit_cost" else f"{k_}_loss_pct"): round(max(0.0, -y) * 100, 6) for k_, y in pnl.items()}
     return {**losses, "worst_loss_pct": max(losses.values()), "liquidated_legs": liquidated}
 
 
@@ -273,7 +291,12 @@ def risk_conc(proposal: dict, snap: Snapshot) -> dict:
             "max_cluster_pct": round(max(clusters.values()) * 100, 6)}
 
 
-RISK_FUNCS = {"es": risk_es, "stress": risk_stress, "conc": risk_conc}
+def risk_mc(proposal: dict, snap: Snapshot) -> dict:
+    from .montecarlo import simulate
+    return simulate(proposal, snap)
+
+
+RISK_FUNCS = {"es": risk_es, "stress": risk_stress, "conc": risk_conc, "mc": risk_mc}
 
 
 # ---------------------------------------------------------------- report + gate
@@ -296,7 +319,7 @@ def build_report(brief: dict, universe: dict, proposals: dict, risk: dict) -> di
         r = risk.get(m, {})
         unverified = [t for t in RISK_TOPICS if t not in r]
         passes = not unverified and r["es"]["label"] == "within" and r["stress"]["label"] == "within" \
-            and r["conc"]["label"] in ("diversified",)
+            and r["conc"]["label"] in ("diversified",) and r["mc"]["label"] == "within"
         out[m] = {**proposals[m], "risk": r, "unverified": unverified, "passes_limits": passes}
     ranking = sorted(out, key=lambda m: (not out[m]["passes_limits"], len(out[m]["unverified"]),
                                         out[m]["risk"].get("stress", {}).get("metrics", {}).get("worst_loss_pct", 1e9),

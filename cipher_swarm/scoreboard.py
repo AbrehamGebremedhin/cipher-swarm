@@ -1,0 +1,169 @@
+"""Scoreboard: pre-registered forecasts, their outcomes, and per-agent track records.
+
+A forecast enters the scoreboard only together with the run's forecast report, whose digest must
+match the one committed in the run's final ledger anchor (when a ledger was used). Resolution is
+recomputed from snapshot data, never typed in. Agent statistics (verifier pass rate, defense
+verdicts, forecast Brier scores) accumulate here and feed reputation weights.
+"""
+from __future__ import annotations
+
+import json
+import math
+import sqlite3
+import time
+from typing import Optional
+
+from . import forecasting as F
+from . import quant as q
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS forecasts(
+  fid TEXT PRIMARY KEY, run_id TEXT, symbol TEXT, qtype TEXT, t0 REAL, horizon_h INTEGER, params TEXT,
+  record TEXT, p_final REAL, members TEXT, committed TEXT, resolved INTEGER DEFAULT 0, y INTEGER,
+  outcome TEXT, brier REAL, resolved_at REAL);
+CREATE TABLE IF NOT EXISTS agent_stats(agent TEXT, metric TEXT, n INTEGER, total REAL, PRIMARY KEY(agent, metric));
+CREATE TABLE IF NOT EXISTS state(k TEXT PRIMARY KEY, v TEXT);
+"""
+PRIOR_N = 10          # shrink sparse track records toward a coin-flip forecaster
+PRIOR_BRIER = 0.25
+RM_GAMMA0, RM_LAMBDA, RM_BETA = 0.05, 0.05, 0.6
+
+
+class Scoreboard:
+    def __init__(self, path: str):
+        self.path = path
+        self.db = sqlite3.connect(path, timeout=30, isolation_level=None)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.executescript(SCHEMA)
+
+    # -------------------------------------------------------------- stats
+    def add_stat(self, agent: str, metric: str, value: float, n: int = 1):
+        self.db.execute("""INSERT INTO agent_stats(agent, metric, n, total) VALUES (?,?,?,?)
+                           ON CONFLICT(agent, metric) DO UPDATE SET n=n+excluded.n, total=total+excluded.total""",
+                        (agent, metric, n, value))
+
+    def stat(self, agent: str, metric: str) -> tuple[int, float]:
+        r = self.db.execute("SELECT n, total FROM agent_stats WHERE agent=? AND metric=?", (agent, metric)).fetchone()
+        return (r[0], r[1]) if r else (0, 0.0)
+
+    def agents(self) -> list[str]:
+        return [r[0] for r in self.db.execute("SELECT DISTINCT agent FROM agent_stats ORDER BY agent")]
+
+    def shrunk_brier(self, agent: str) -> float:
+        n, tot = self.stat(agent, "brier")
+        return (tot + PRIOR_N * PRIOR_BRIER) / (n + PRIOR_N)
+
+    def weight(self, agent: str) -> float:
+        """Forecast aggregation weight: better (lower) shrunk Brier gets more say; a new agent starts at 1."""
+        return PRIOR_BRIER / max(0.02, self.shrunk_brier(agent))
+
+    def pass_rate(self, agent: str) -> float:
+        n, tot = self.stat(agent, "verified")
+        return (tot + 1) / (n + 2)
+
+    # -------------------------------------------------------------- TCP-RM offset (shared across runs)
+    def get_state(self, k: str, default=None):
+        r = self.db.execute("SELECT v FROM state WHERE k=?", (k,)).fetchone()
+        return json.loads(r[0]) if r else default
+
+    def set_state(self, k: str, v):
+        self.db.execute("INSERT INTO state(k, v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, json.dumps(v)))
+
+    def rm_offset(self, kind: str = "vol24") -> float:
+        return self.get_state(f"rm:{kind}", {"c": 0.0})["c"]
+
+    def _rm_update(self, kind: str, covered: int, nominal: float):
+        st = self.get_state(f"rm:{kind}", {"c": 0.0, "t": 0})
+        t = st.get("t", 0) + 1
+        gamma = RM_GAMMA0 / (1 + RM_LAMBDA * t) ** RM_BETA
+        st = {"c": st["c"] + gamma * ((0 if covered else 1) - (1 - nominal)), "t": t}
+        self.set_state(f"rm:{kind}", st)
+
+    # -------------------------------------------------------------- forecasts
+    def record_run(self, doc: dict, committed: Optional[dict] = None, require_commit: bool = False) -> int:
+        """Store a run's forecast report. With require_commit, the committed digest must match the doc."""
+        if require_commit and (not committed or committed.get("forecast_digest") != doc["digest"]):
+            raise ValueError("forecast report is not committed on the ledger with this digest; refusing to record")
+        n = 0
+        for f in doc["forecasts"]:
+            fid = f"{doc['run_id']}|{f['qid']}"
+            self.db.execute("""INSERT OR IGNORE INTO forecasts(fid, run_id, symbol, qtype, t0, horizon_h, params, record, p_final,
+                               members, committed) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                            (fid, doc["run_id"], f["symbol"], f["qtype"], f["t0"], f["horizon_h"], json.dumps(f["params"]),
+                             json.dumps(f), f["p_final"], json.dumps(f["members"]), json.dumps(committed) if committed else None))
+            n += 1
+        return n
+
+    def due(self, as_of: float) -> list[dict]:
+        rows = self.db.execute("SELECT fid, record FROM forecasts WHERE resolved=0 AND t0 + horizon_h*3600 <= ?", (as_of,))
+        return [{"fid": r[0], **json.loads(r[1])} for r in rows]
+
+    def resolve_all(self, full_snapshot) -> dict:
+        done = unresolvable = 0
+        for f in self.due(full_snapshot.as_of):
+            out = F.resolve(full_snapshot, f)
+            if out is None:
+                continue
+            if "unresolvable" in out:
+                self.db.execute("UPDATE forecasts SET resolved=-1, outcome=?, resolved_at=? WHERE fid=?",
+                                (json.dumps(out), time.time(), f["fid"]))
+                unresolvable += 1
+                continue
+            y = out["y"]
+            b = q.brier(f["p_final"], y)
+            self.db.execute("UPDATE forecasts SET resolved=1, y=?, outcome=?, brier=?, resolved_at=? WHERE fid=?",
+                            (y, json.dumps(out), b, time.time(), f["fid"]))
+            for m in f["members"]:
+                self.add_stat(m["agent"], "brier", q.brier(m["p"], y))
+                self.add_stat(m["agent"], f"brier:{f['qtype']}", q.brier(m["p"], y))
+            self.add_stat("ensemble", "brier", b)
+            self.add_stat("ensemble", f"brier:{f['qtype']}", b)
+            if "covered" in out:
+                self.add_stat("interval:vol24", "covered", out["covered"])
+                self._rm_update("vol24", out["covered"], f["interval"]["nominal"])
+            done += 1
+        return {"resolved": done, "unresolvable": unresolvable}
+
+    def report(self) -> dict:
+        out = {"agents": {}, "by_qtype": {}, "coverage": None, "counts": {}}
+        for r in self.db.execute("SELECT resolved, COUNT(*) FROM forecasts GROUP BY resolved"):
+            out["counts"][{0: "open", 1: "resolved", -1: "unresolvable"}[r[0]]] = r[1]
+        for a in self.agents():
+            n, tot = self.stat(a, "brier")
+            vn, vt = self.stat(a, "verified")
+            if a.startswith("interval:"):
+                continue
+            out["agents"][a] = {"forecasts": n, "brier": round(tot / n, 4) if n else None,
+                                "weight": round(self.weight(a), 3), "verified_rate": round(vt / vn, 3) if vn else None,
+                                "claims": vn}
+        for qt in F.QTYPES:
+            n, tot = self.stat("ensemble", f"brier:{qt}")
+            base = self.db.execute("SELECT AVG(y) FROM forecasts WHERE resolved=1 AND qtype=?", (qt,)).fetchone()[0]
+            out["by_qtype"][qt] = {"n": n, "brier": round(tot / n, 4) if n else None,
+                                   "base_rate": round(base, 3) if base is not None else None,
+                                   "climatology_brier": round(base * (1 - base), 4) if base is not None else None}
+        n, tot = self.stat("interval:vol24", "covered")
+        out["coverage"] = {"vol24": {"n": n, "coverage": round(tot / n, 3) if n else None, "nominal": 1 - F.VOL_ALPHA,
+                                     "rm_offset": round(self.rm_offset(), 4)}}
+        return out
+
+    def close(self):
+        self.db.close()
+
+
+def record_agent_claims(board: Scoreboard, store, run_id: str):
+    """Credit each agent identity with its verifier outcomes and defense verdicts from a finished run."""
+    tasks = {t["idem_key"]: t for t in store.tasks(run_id)}
+    agent_of = {}
+    for e in store.events(run_id, ["llm_call"]):
+        agent_of.setdefault(e["task_id"], e["data"].get("agent", "unknown"))
+    for t in tasks.values():
+        if t["role"] in ("verify", "riskver") and t["status"] == "done" and not (t["result"] or {}).get("noop"):
+            src = tasks.get(t["idem_key"].replace("verify:", "research:", 1).replace("riskver:", "riskres:", 1))
+            if src:
+                board.add_stat(agent_of.get(src["id"], "unknown"), "verified", 1.0 if t["result"]["ok"] else 0.0)
+        if t["role"] == "judge" and t["status"] == "done":
+            d = tasks.get(t["idem_key"].replace("judge:", "defend:", 1))
+            v = (t["result"] or {}).get("verdict")
+            if d and v in ("upheld", "fragile", "unproven", "conceded"):
+                board.add_stat(agent_of.get(d["id"], "unknown"), "defense_ok", 0.0 if v == "unproven" else 1.0)

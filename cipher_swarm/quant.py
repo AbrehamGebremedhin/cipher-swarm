@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import math
 import statistics
-from typing import Sequence
+from typing import Optional, Sequence
 
 CAP = 9999.0
 HOURS_PER_YEAR = 24 * 365
@@ -298,3 +298,59 @@ def oi_volume_violations(oi: Sequence[float], volume: Sequence[float]) -> dict:
             bad += 1
             worst = max(worst, d / v if v > 0 else CAP)
     return {"violation_frac": bad / (len(oi) - 1), "max_excess_ratio": min(CAP, worst)}
+
+
+# ---------------------------------------------------------------- forecasting helpers
+def ar1_fit(xs: Sequence[float]) -> tuple[float, float, float]:
+    """OLS fit of x_t = a + b*x_{t-1} + e. Returns (mean level mu, b, residual sd)."""
+    b = ar1_coef(xs)
+    x0, x1 = xs[:-1], xs[1:]
+    a = statistics.fmean(x1) - b * statistics.fmean(x0)
+    res = [y - (a + b * x) for x, y in zip(x0, x1)]
+    sd = statistics.pstdev(res) if len(res) > 1 else 0.0
+    mu = a / (1 - b) if abs(1 - b) > 1e-9 else statistics.fmean(xs)
+    return mu, b, sd
+
+
+def ar1_mean_forecast(x_last: float, mu: float, b: float, sd: float, k: int) -> tuple[float, float]:
+    """Mean and sd of the average of the next k values of a fitted AR(1).
+    Exact for the mean; the variance sums the AR(1) moving-average weights of each shock."""
+    b = max(-0.999, min(0.999, b))
+    m = mu + (x_last - mu) * sum(b ** j for j in range(1, k + 1)) / k
+    # avg = (1/k) sum_{j=1..k} x_{t+j}; shock e_{t+i} contributes (1/k) * sum_{j=i..k} b^(j-i)
+    var = sum(((1 - b ** (k - i + 1)) / (1 - b) / k) ** 2 for i in range(1, k + 1)) * sd * sd
+    return m, math.sqrt(var)
+
+
+def logit(p: float) -> float:
+    p = min(1 - 1e-6, max(1e-6, p))
+    return math.log(p / (1 - p))
+
+
+def expit(x: float) -> float:
+    return 1 / (1 + math.exp(-x)) if x >= 0 else math.exp(x) / (1 + math.exp(x))
+
+
+def aggregate_logodds(ps: Sequence[float], weights: Optional[Sequence[float]] = None, extremize: float = 1.0) -> float:
+    """Weighted mean in log-odds, then scaled by `extremize` (>1 pushes away from 0.5; Satopaa et al.)."""
+    if not ps:
+        raise ValueError("no forecasts to aggregate")
+    w = list(weights) if weights is not None else [1.0] * len(ps)
+    tot = sum(w)
+    return expit(extremize * sum(wi * logit(p) for wi, p in zip(w, ps)) / tot)
+
+
+def brier(p: float, y: int) -> float:
+    return (p - y) ** 2
+
+
+def log_loss(p: float, y: int) -> float:
+    p = min(1 - 1e-6, max(1e-6, p))
+    return -math.log(p if y else 1 - p)
+
+
+def conformal_quantile(scores: Sequence[float], alpha: float) -> float:
+    """Split-conformal threshold: the ceil((m+1)(1-alpha))-th smallest score (inf if too few)."""
+    s = sorted(scores)
+    k = math.ceil((len(s) + 1) * (1 - alpha))
+    return s[k - 1] if 1 <= k <= len(s) else float("inf")

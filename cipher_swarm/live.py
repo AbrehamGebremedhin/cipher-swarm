@@ -59,12 +59,12 @@ def _q(path: str, **params) -> str:
 # ---------------------------------------------------------------- parsers (tested)
 def parse_klines(rows: list, now_ms: int) -> list[tuple]:
     """-> [(open_ts_s, o, h, l, c, v)], closed bars only."""
-    out = []
+    out = {}
     for k in rows:
         if int(k[6]) >= now_ms:  # still forming
             continue
-        out.append((int(k[0]) // 1000, float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5])))
-    return out
+        out[int(k[0]) // 1000] = (int(k[0]) // 1000, float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5]))
+    return [out[t] for t in sorted(out)]  # pages can overlap: one row per bar
 
 
 def parse_funding(rows: list) -> list[tuple]:
@@ -96,8 +96,21 @@ def parse_hl_funding(rows: list) -> list[tuple]:
 # ---------------------------------------------------------------- fetchers
 def fetch_symbol(symbol: str, hours: int, now_ms: int, fetch: Fetch = http_fetch, pause: float = 0.15) -> dict:
     start = now_ms - (hours + 2) * HOUR_MS
-    kl = fetch(_q("/fapi/v1/klines", symbol=symbol, interval="1h", startTime=start, limit=1500), None)
-    time.sleep(pause)
+
+    def paged_klines(path):
+        rows, cursor = [], start
+        for _ in range(hours // 1500 + 2):  # 1500 bars per page; longer histories (for ES, MC) need several
+            page = fetch(_q(path, symbol=symbol, interval="1h", startTime=cursor, limit=1500), None)
+            time.sleep(pause)
+            if not page:
+                break
+            rows += page
+            if len(page) < 1500:
+                break
+            cursor = int(page[-1][0]) + HOUR_MS
+        return rows
+
+    kl = paged_klines("/fapi/v1/klines")
     fr, cursor = [], start
     for _ in range(10):  # 1000 rows per page; a 1h-interval symbol needs two pages for 60 days
         page = fetch(_q("/fapi/v1/fundingRate", symbol=symbol, startTime=cursor, limit=1000), None)
@@ -108,8 +121,7 @@ def fetch_symbol(symbol: str, hours: int, now_ms: int, fetch: Fetch = http_fetch
         if len(page) < 1000:
             break
         cursor = max(int(r["fundingTime"]) for r in page) + 1
-    pr = fetch(_q("/fapi/v1/premiumIndexKlines", symbol=symbol, interval="1h", startTime=start, limit=1500), None)
-    time.sleep(pause)
+    pr = paged_klines("/fapi/v1/premiumIndexKlines")
     oi = fetch(_q("/futures/data/openInterestHist", symbol=symbol, period="1h", limit=500), None)
     time.sleep(pause)
     coin = HL_COIN_OVERRIDES.get(symbol, symbol.removesuffix("USDT"))

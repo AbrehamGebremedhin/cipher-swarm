@@ -151,40 +151,79 @@ def build_snapshot(path: str, universe: dict, seed: int = 7, as_of: Optional[flo
     return sid
 
 
-class Snapshot:
-    """Read-only view. Opened with mode=ro; writes raise sqlite3.OperationalError."""
+# When a row becomes knowable: hourly bars are stamped with their open time, so they are only
+# known an hour later; funding rows are stamped when they are applied.
+KNOWN_AFTER = {"candles": 3600, "premium": 3600, "oi": 3600, "taker": 3600,
+               "funding": 0, "funding_hl": 0, "predicted_funding": 0}
 
-    def __init__(self, path: str):
+
+class Snapshot:
+    """Read-only view. Opened with mode=ro; writes raise sqlite3.OperationalError.
+
+    cutoff (epoch seconds) gives a point-in-time view: every query only returns rows that were
+    knowable at that moment. That is what lets the swarm forecast "as of" a past date and be scored
+    on what happened next without lookahead. The id changes with the cutoff, so citations differ."""
+
+    def __init__(self, path: str, cutoff: Optional[float] = None):
         self.path = str(path)
         self._db = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, check_same_thread=False)
         meta = dict(self._db.execute("SELECT k, v FROM meta"))
-        self.id: str = meta["snapshot_id"]
-        self.as_of: float = float(meta["as_of"])
+        self.meta = meta
+        self.base_id: str = meta["snapshot_id"]
+        self.full_as_of: float = float(meta["as_of"])
+        self.tables = {r[0] for r in self._db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if cutoff is not None:
+            cutoff = float(cutoff)
+            if cutoff > self.full_as_of:
+                raise ValueError("cutoff is after the snapshot's own as_of")
+        self.cutoff = cutoff
+        self.as_of: float = cutoff if cutoff is not None else self.full_as_of
+        self.id: str = self.base_id if cutoff is None else f"{self.base_id}~{int(cutoff)}"
+
+    def _last(self, table: str, cols: str, symbol: str, n: int) -> list[tuple]:
+        if table not in self.tables:
+            return []
+        q, p = f"SELECT {cols} FROM {table} WHERE symbol=?", [symbol]
+        if self.cutoff is not None:
+            q += " AND ts<=?"
+            p.append(self.cutoff - KNOWN_AFTER[table])
+        rows = self._db.execute(q + " ORDER BY ts DESC LIMIT ?", p + [n]).fetchall()
+        return rows[::-1]
+
+    def window(self, table: str, cols: str, symbol: str, start: float, end: float) -> list[tuple]:
+        """Rows knowable in (start, end]. Used to resolve forecasts; refuses to look past the cutoff."""
+        if self.cutoff is not None and end > self.cutoff:
+            raise ValueError("window reaches past this view's cutoff (lookahead)")
+        if table not in self.tables:
+            return []
+        lag = KNOWN_AFTER[table]
+        return self._db.execute(f"SELECT {cols} FROM {table} WHERE symbol=? AND ts>? AND ts<=? ORDER BY ts",
+                                (symbol, start - lag, end - lag)).fetchall()
+
+    def hours_available(self, symbol: str) -> int:
+        row = self._db.execute("SELECT MIN(ts) FROM candles WHERE symbol=?", (symbol,)).fetchone()
+        return 0 if row[0] is None else int((self.as_of - row[0]) // 3600)
 
     def candles(self, symbol: str, n: int) -> list[tuple]:
-        rows = self._db.execute(
-            "SELECT ts, o, h, l, c, v FROM candles WHERE symbol=? ORDER BY ts DESC LIMIT ?", (symbol, n)).fetchall()
-        return rows[::-1]
+        return self._last("candles", "ts, o, h, l, c, v", symbol, n)
 
     def funding(self, symbol: str, n: int) -> list[tuple]:
-        rows = self._db.execute(
-            "SELECT ts, rate FROM funding WHERE symbol=? ORDER BY ts DESC LIMIT ?", (symbol, n)).fetchall()
-        return rows[::-1]
+        return self._last("funding", "ts, rate", symbol, n)
 
     def funding_hl(self, symbol: str, n: int) -> list[tuple]:
-        rows = self._db.execute(
-            "SELECT ts, rate FROM funding_hl WHERE symbol=? ORDER BY ts DESC LIMIT ?", (symbol, n)).fetchall()
-        return rows[::-1]
+        return self._last("funding_hl", "ts, rate", symbol, n)
 
     def premium(self, symbol: str, n: int) -> list[tuple]:
-        rows = self._db.execute(
-            "SELECT ts, premium FROM premium WHERE symbol=? ORDER BY ts DESC LIMIT ?", (symbol, n)).fetchall()
-        return rows[::-1]
+        return self._last("premium", "ts, premium", symbol, n)
 
     def oi(self, symbol: str, n: int) -> list[tuple]:
-        rows = self._db.execute(
-            "SELECT ts, oi, volume FROM oi WHERE symbol=? ORDER BY ts DESC LIMIT ?", (symbol, n)).fetchall()
-        return rows[::-1]
+        return self._last("oi", "ts, oi, volume", symbol, n)
+
+    def predicted_funding(self, symbol: str, n: int) -> list[tuple]:
+        return self._last("predicted_funding", "ts, venue, rate, interval_h", symbol, n)
+
+    def taker(self, symbol: str, n: int) -> list[tuple]:
+        return self._last("taker", "ts, buy_vol, sell_vol", symbol, n)
 
     def close(self):
         self._db.close()

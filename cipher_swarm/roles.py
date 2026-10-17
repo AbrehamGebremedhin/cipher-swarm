@@ -92,9 +92,12 @@ def plan(claim: Claim, ctx: Ctx) -> Outcome:
     if claim.payload.get("allocate", True):
         from .alloc_roles import plan_children
         children += plan_children()
+    if claim.payload.get("forecast", False):
+        from .forecast_roles import plan_children as forecast_children
+        children += forecast_children(symbols, claim.payload.get("qtypes"))
     if claim.payload.get("ledger", False):
         from .defense import plan_children as defense_children
-        children += defense_children(claim.payload.get("allocate", True))
+        children += defense_children(claim.payload.get("allocate", True), claim.payload.get("forecast", False))
     return Outcome({"cells": len(cells)}, children)
 
 
@@ -232,6 +235,8 @@ from .alloc_roles import HANDLERS as _ALLOC_HANDLERS  # noqa: E402  (allocation 
 HANDLERS.update(_ALLOC_HANDLERS)
 from .defense import HANDLERS as _DEFENSE_HANDLERS  # noqa: E402  (ledger anchoring, challenge and defense)
 HANDLERS.update(_DEFENSE_HANDLERS)
+from .forecast_roles import HANDLERS as _FORECAST_HANDLERS  # noqa: E402  (scored forecasts)
+HANDLERS.update(_FORECAST_HANDLERS)
 # Ordinary workers never claim `anchor`: only the dedicated anchor worker holds ledger write access.
 WORKER_ROLES = [r for r in HANDLERS if r != "anchor"]
 

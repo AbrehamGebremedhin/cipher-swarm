@@ -50,10 +50,11 @@ class FakeAPI:
         u = urllib.parse.urlparse(url)
         qs = dict(urllib.parse.parse_qsl(u.query))
         sym = qs["symbol"]
-        if u.path == "/fapi/v1/klines":
-            return self._bars(sym)
-        if u.path == "/fapi/v1/premiumIndexKlines":
-            return [[b[0], "0.0001", "0.0002", "0", "0.00015", "0", b[6], "0", 0, "0", "0", "0"] for b in self._bars(sym)]
+        if u.path in ("/fapi/v1/klines", "/fapi/v1/premiumIndexKlines"):
+            bars = [b for b in self._bars(sym) if b[0] >= int(qs.get("startTime", 0))][:int(qs.get("limit", 500))]
+            if u.path == "/fapi/v1/klines":
+                return bars
+            return [[b[0], "0.0001", "0.0002", "0", "0.00015", "0", b[6], "0", 0, "0", "0", "0"] for b in bars]
         if u.path == "/fapi/v1/fundingRate":
             iv = 1 if sym == "ETHUSDT" else 8  # Binance sets the interval per symbol
             first = (int(qs["startTime"]) // (iv * HOUR) + 1) * iv * HOUR
@@ -87,6 +88,20 @@ class TestParsers(unittest.TestCase):
 
 
 class TestExport(unittest.TestCase):
+    def test_long_history_is_paged_without_duplicates(self):
+        api = FakeAPI(hours=3200)
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "long.db")
+            live.export_snapshot(p, {"trading": {"t": ["BTCUSDT"]}}, hours=3000, fetch=api, now_ms=NOW, pause=0)
+            snap = Snapshot(p)
+            try:
+                c = snap.candles("BTCUSDT", 10**6)
+                self.assertEqual(len(c), 3000)
+                self.assertEqual(len({r[0] for r in c}), 3000)
+                self.assertEqual(len(snap.premium("BTCUSDT", 10**6)), 3000)
+            finally:
+                snap.close()
+
     def test_export_end_to_end_with_fake_api(self):
         api = FakeAPI()
         with tempfile.TemporaryDirectory() as d:

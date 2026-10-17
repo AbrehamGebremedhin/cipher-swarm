@@ -11,7 +11,7 @@ from . import eval as eval_mod
 from .brief import BriefRejected, accept_brief, write_brief
 from .replay import replay_run
 from .rules import TOPICS
-from .runtime import get_allocation, get_brief, get_defense, get_refuted, submit_run
+from .runtime import get_allocation, get_brief, get_defense, get_forecasts, get_refuted, submit_run
 from .snapshot import Snapshot, build_snapshot, load_universe, trading_symbols
 from .store import Store
 from .supervisor import run_swarm
@@ -26,6 +26,7 @@ def main(argv=None) -> int:
     p.add_argument("--universe")
     p.add_argument("--source", choices=["synthetic", "live"], default="synthetic")
     p.add_argument("--hours", type=int, default=1440)
+    p.add_argument("--as-of", type=float, default=None, help="synthetic only: fix the end time (epoch seconds)")
 
     p = sub.add_parser("run", help="run a research swarm and write the brief")
     p.add_argument("--db", required=True)
@@ -43,6 +44,12 @@ def main(argv=None) -> int:
     p.add_argument("--no-ledger", action="store_true", help="skip anchoring and the challenge/defense round")
     p.add_argument("--defense-out", default=None, help="where to write the research-only defense report")
     p.add_argument("--token-cap", type=int, default=2_000_000)
+    p.add_argument("--cutoff", default=None, help="research as of a past moment: epoch seconds or 'hours-ago:N'")
+    p.add_argument("--no-forecast", action="store_true", help="skip the scored forecasts")
+    p.add_argument("--forecasts-out", default=None, help="where to write the forecast report")
+    p.add_argument("--scores", default=None, help="scoreboard file (default: scores.db next to --db)")
+    p.add_argument("--route", choices=["uncertain", "all", "none"], default="uncertain",
+                   help="when AI forecasters are consulted: only on uncertain questions (default), always, never")
     p.add_argument("--topics", default="all", help="comma list of research topics or 'all'")
     p.add_argument("--llm", choices=["mock", "deepseek"], default=None,
                    help="model behind the agents (default: SWARM_LLM env, else mock)")
@@ -83,6 +90,23 @@ def main(argv=None) -> int:
 
     sub.add_parser("preflight", help="check keys, network and model names before a live test")
 
+    p = sub.add_parser("resolve", help="score every forecast whose horizon has passed, using a newer snapshot")
+    p.add_argument("--scores", required=True)
+    p.add_argument("--snapshot", required=True)
+
+    p = sub.add_parser("scores", help="track records: forecast accuracy, calibration, agent reputations")
+    p.add_argument("--scores", required=True)
+
+    p = sub.add_parser("walkforward", help="forecast at past cut-offs of one long snapshot and score them")
+    p.add_argument("--snapshot", required=True)
+    p.add_argument("--scores", required=True)
+    p.add_argument("--symbols", default="all")
+    p.add_argument("--universe")
+    p.add_argument("--step-h", type=int, default=72)
+    p.add_argument("--start-day", type=int, default=60)
+    p.add_argument("--personas", default="mock:optimist:0.08:0.10,mock:sharp:0:0.05",
+                   help="simulated AI forecasters name:bias:noise (comma list) or 'none'")
+
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == "eval":
         eval_mod.main(argv[1:])
@@ -96,7 +120,7 @@ def main(argv=None) -> int:
             from .live import export_snapshot
             sid = export_snapshot(a.out, load_universe(a.universe), hours=a.hours)
         else:
-            sid = build_snapshot(a.out, load_universe(a.universe), hours=a.hours)
+            sid = build_snapshot(a.out, load_universe(a.universe), hours=a.hours, as_of=a.as_of)
         print(f"snapshot {sid} -> {a.out}")
     elif a.cmd == "run":
         uni = load_universe(a.universe)
@@ -106,15 +130,25 @@ def main(argv=None) -> int:
         ledger_spec = None if a.no_ledger else (a.ledger or "local:" + os.path.join(os.path.dirname(os.path.abspath(a.db)), "ledger.db"))
         ledger_env = {k: os.environ[k] for k in ("HEDERA_OPERATOR_ID", "HEDERA_OPERATOR_KEY", "SWARM_LEDGER_TOPIC")
                       if k in os.environ}
+        cutoff = None
+        if a.cutoff:
+            if a.cutoff.startswith("hours-ago:"):
+                cutoff = (int(Snapshot(a.snapshot).as_of) // 3600 - int(a.cutoff.split(":")[1])) * 3600.0
+            else:
+                cutoff = float(a.cutoff)
+        scores = a.scores or os.path.join(os.path.dirname(os.path.abspath(a.db)), "scores.db")
         topics = list(TOPICS) if a.topics == "all" else a.topics.split(",")
         bad = [t for t in topics if t not in TOPICS]
         if bad:
             print(f"unknown topics {bad}; choose from {list(TOPICS)}", file=sys.stderr)
             return 2
-        submit_run(store, rid, syms, topics, token_cap=a.token_cap, allocate=not a.no_allocate, ledger=bool(ledger_spec))
+        submit_run(store, rid, syms, topics, token_cap=a.token_cap, allocate=not a.no_allocate, ledger=bool(ledger_spec),
+                   forecast=not a.no_forecast)
+        from .scoreboard import Scoreboard
+        Scoreboard(scores).close()  # create it so workers can read weights and the conformal offset
+        env_extra = {"SWARM_SCOREBOARD": scores, "SWARM_ROUTE": a.route, **({"SWARM_LLM": a.llm} if a.llm else {})}
         stats = run_swarm(a.db, rid, a.workers, a.snapshot, a.universe, timeout_s=3600,
-                          ledger_spec=ledger_spec, ledger_env=ledger_env,
-                          env_extra={"SWARM_LLM": a.llm} if a.llm else None)
+                          ledger_spec=ledger_spec, ledger_env=ledger_env, env_extra=env_extra, cutoff=cutoff)
         brief = get_brief(store, rid)
         print(json.dumps({"run": rid, **stats, "state": store.run_state(rid)}, indent=2))
         if brief is None:
@@ -130,11 +164,24 @@ def main(argv=None) -> int:
         if dfn and a.defense_out:
             write_brief(dfn, a.defense_out)
             print(f"defense report (research only) -> {a.defense_out}  verdicts={dfn['summary']}")
+        res = None
         if ledger_spec:
             from .ledger import make_ledger, verify_run
             res = verify_run(store, rid, make_ledger(ledger_spec))
             print(f"ledger: {'OK' if res['ok'] else 'PROBLEMS'}  anchors={res['anchors']} "
                   f"anchored_events={res['anchored_events']}/{res['events']}")
+        fdoc = get_forecasts(store, rid)
+        from .scoreboard import Scoreboard, record_agent_claims
+        board = Scoreboard(scores)
+        record_agent_claims(board, store, rid)
+        if fdoc:
+            if a.forecasts_out:
+                write_brief(fdoc, a.forecasts_out)
+            committed = res["final"] if res else None
+            n = board.record_run(fdoc, committed, require_commit=bool(ledger_spec))
+            print(f"forecasts: {n} recorded in {scores} ({fdoc['routing']['asked_ai']} sent to AI forecasters)"
+                  f"{' and committed on the ledger' if committed else ' (not committed: no ledger)'}")
+        board.close()
     elif a.cmd == "status":
         print(json.dumps(Store(a.db).run_state(a.run_id), indent=2))
     elif a.cmd == "kill":
@@ -144,6 +191,28 @@ def main(argv=None) -> int:
         res = replay_run(a.db, a.run_id, a.snapshot, load_universe(a.universe), a.workdir)
         print(json.dumps(res, indent=2))
         return 0 if res["match"] else 1
+    elif a.cmd == "resolve":
+        from .scoreboard import Scoreboard
+        b = Scoreboard(a.scores)
+        print(json.dumps(b.resolve_all(Snapshot(a.snapshot)), indent=2))
+        b.close()
+    elif a.cmd == "scores":
+        from .scoreboard import Scoreboard
+        b = Scoreboard(a.scores)
+        print(json.dumps(b.report(), indent=2))
+        b.close()
+    elif a.cmd == "walkforward":
+        from . import walkforward as W
+        from .scoreboard import Scoreboard
+        uni = load_universe(a.universe)
+        syms = trading_symbols(uni) if a.symbols == "all" else a.symbols.split(",")
+        personas = [] if a.personas == "none" else [
+            {"name": f"{x.split(':')[0]}:{x.split(':')[1]}", "bias": float(x.split(":")[2]), "noise": float(x.split(":")[3])}
+            for x in a.personas.split(",")]
+        b = Scoreboard(a.scores)
+        out = W.run(a.snapshot, b, syms, start_day=a.start_day, step_h=a.step_h, personas=personas)
+        print(json.dumps(out, indent=2))
+        b.close()
     elif a.cmd == "verify-ledger":
         from .ledger import make_ledger, verify_run
         res = verify_run(Store(a.db), a.run_id, make_ledger(a.ledger))

@@ -20,7 +20,7 @@ python -m cipher_swarm gate --brief brief.json                      # what the r
 python -m cipher_swarm replay --db swarm.db --run-id <id> --snapshot snap.db
 python -m cipher_swarm kill --db swarm.db --run-id <id>             # kill switch
 python -m cipher_swarm eval --workers 1,4 --profiles clean,faulty
-python -W ignore -m unittest discover -s tests                      # 158 tests, ~3 min
+python -W ignore -m unittest discover -s tests                      # 178 tests, ~4 min
 python -m cipher_swarm preflight [--llm deepseek] [--ledger hedera:testnet]   # check keys, network, model names
 ```
 
@@ -108,6 +108,51 @@ Every method respects the 70/30 sleeve budgets and a 15% per-coin cap. Capped ex
 The position model is stylized and documented in `allocation.py`. A carry leg is hedged until its isolated short perp is liquidated. After that, the perp's margin is gone and the spot leg is unhedged.
 
 **First finding (synthetic data, but it comes from leverage, not the data):** with the placeholder 3x short perp, a +40% squeeze liquidates every carry leg. If the price then reverts, the lost margin costs 12–16% of capital, breaching the 10% stress limit under **every** method. At 2x or 1.5x nothing is liquidated and the worst scenario loss is under 1%. Leverage on the short leg matters far more than the choice of sizing method.
+
+## Experiments (research only)
+
+The improvements from the research round are built as experiments. Batch 1 closes the feedback loop.
+
+**Scored forecasts (pre-registered).** Each run also makes probability forecasts per coin:
+
+| Question | Horizon | Baseline (code) |
+|---|---|---|
+| `fund_hi`: does funding stay above the carry's cost break-even? | 72h | AR(1) on the coin's own funding, at its own interval |
+| `up_7d`: is the close higher in 7 days? | 168h | weekly sign persistence, shrunk toward a coin flip |
+| `vol_up_24h`: is next-day volatility above last week's? | 24h | HAR forecast against the coin's own recent forecast errors |
+| `liq_touch_7d`: does price reach the 3x short's liquidation level? | 168h | worse of the normal and fat-tailed touch probability |
+
+An AI forecaster is consulted only when the baseline is uncertain (`--route uncertain`, the default). Members are combined in log-odds, weighted by their scored track record. The forecast report's digest goes into the final ledger anchor, and the scoreboard refuses any report that doesn't match it.
+
+```bash
+python -m cipher_swarm run ... --cutoff hours-ago:168 --forecasts-out fc.json   # research as of 7 days ago
+python -m cipher_swarm resolve --scores scores.db --snapshot snap.db             # score what has come due
+python -m cipher_swarm scores --scores scores.db                                 # track records and calibration
+python -m cipher_swarm walkforward --snapshot long.db --scores wf.db             # many past cut-offs, fast
+```
+
+**Point-in-time snapshots.** `Snapshot(path, cutoff=t)` only returns rows that were knowable at `t`. A test deletes everything after the cut-off from a copy and checks every forecast is identical, and it catches even one hour of lookahead.
+
+**Calibrated ranges.** `vol24` is an 80% range for next-day volatility: split-conformal on the coin's own recent HAR errors, plus a Robbins–Monro offset (TCP-RM) the scoreboard learns from past coverage.
+
+**October 2025 stress scenarios.** Added to `stress`:
+- `adl_loss_pct`: the hedge is auto-deleveraged mid-crash, so the spot leg rides the rest unhedged;
+- `collateral_loss_pct`: one venue marks the margin stablecoin down, by 10% by default (use 0.35 for yield-bearing synthetic stables);
+- `exit_cost_pct`: unwinding through a collapsed order book.
+
+**Monte Carlo stress (`mc` risk topic).** Filtered historical simulation: GARCH(1,1) per coin, with whole rows of standardized residuals resampled so coins move together, fat tails included. Liquidation is checked on each path's peak. It reports 7-day VaR/ES at 99% and the liquidation probability, and is deterministic for the verifier.
+
+**Longer history.** The exporter pages klines and premium data, and worst-day risk uses up to 179 days when the snapshot has them.
+
+Walk-forward on 150 synthetic days, 12 coins, 1,344 forecasts:
+
+| Question | Brier (ensemble) | Always guessing the base rate |
+|---|---|---|
+| `fund_hi` | 0.080 | 0.247 |
+| `up_7d` | 0.232 | 0.223 |
+| `vol_up_24h` | 0.252 | 0.247 |
+
+80% volatility ranges covered 78.3% of outcomes. The synthetic generator has persistent funding and near-random-walk prices, so these results only show the scoring works; they say nothing about real markets.
 
 ## Ledger (Hedera) and the defense round
 
