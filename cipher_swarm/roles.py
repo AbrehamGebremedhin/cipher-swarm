@@ -119,7 +119,8 @@ SYSTEM_RESEARCH = (
     "orders. Call the provided tool exactly once for the given symbol, then answer with ONLY a JSON object: "
     '{{"findings":[{{"symbol","topic","metric","value","label","evidence":[source_id],"claim"}}]}} '
     "with one finding per metric in {metrics}. Copy values and source_id from the tool result; do not "
-    "estimate. Label rules: {rules}"
+    "estimate. Every finding carries the same label: the single label for the whole cell, even though each "
+    "finding is a different metric. Use only the listed metrics. Label rules: {rules}"
 )
 
 
