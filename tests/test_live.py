@@ -149,6 +149,26 @@ class TestExport(unittest.TestCase):
             self.assertFalse(os.path.exists(p + ".tmp"))
         self.assertTrue(all("AXS" not in (u + json.dumps(b)) for u, b in api.calls))
 
+    def test_historical_export_is_bounded_and_skips_now_only_endpoints(self):
+        api = FakeAPI()
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "hist.db")
+            live.export_snapshot(p, {"trading": {"t": ["BTCUSDT"]}}, hours=1440, fetch=api, now_ms=NOW, pause=0,
+                                 historical=True)
+            snap = Snapshot(p)
+            try:
+                self.assertEqual(snap.meta["historical"], "1")
+                self.assertEqual(len(snap.candles("BTCUSDT", 5000)), 1440)
+                self.assertEqual(snap.taker("BTCUSDT", 5000), [])
+                self.assertEqual(snap.predicted_funding("BTCUSDT", 10), [])
+                self.assertEqual(snap._db.execute("SELECT COUNT(*) FROM oi").fetchone()[0], 0)
+            finally:
+                snap.close()
+        for url, body in api.calls:
+            self.assertFalse(any(k in url for k in ("openInterestHist", "takerlongshortRatio", "/fapi/v1/premiumIndex?")), url)
+            self.assertNotEqual((body or {}).get("type"), "predictedFundings")
+            self.assertTrue(f"endTime={NOW - 1}" in url if body is None else body["endTime"] == NOW - 1, (url, body))
+
 
 if __name__ == "__main__":
     unittest.main()

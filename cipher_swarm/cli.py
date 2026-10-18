@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import sys
@@ -29,6 +30,13 @@ def _load_dotenv(path=".env"):
             os.environ.setdefault(k.strip(), v.strip().strip("\"'"))
 
 
+def _ts(v: str) -> float:
+    try:
+        return float(v)
+    except ValueError:
+        return datetime.datetime.fromisoformat(v).replace(tzinfo=datetime.timezone.utc).timestamp()
+
+
 def main(argv=None) -> int:
     _load_dotenv()
     ap = argparse.ArgumentParser(prog="cipher_swarm")
@@ -39,7 +47,9 @@ def main(argv=None) -> int:
     p.add_argument("--universe")
     p.add_argument("--source", choices=["synthetic", "live"], default="synthetic")
     p.add_argument("--hours", type=int, default=1440)
-    p.add_argument("--as-of", type=float, default=None, help="synthetic only: fix the end time (epoch seconds)")
+    p.add_argument("--as-of", type=_ts, default=None,
+                   help="fix the end time: epoch seconds or YYYY-MM-DD (UTC). With --source live this builds a "
+                        "historical snapshot without open interest, taker flow or predicted funding (those only exist for now)")
 
     p = sub.add_parser("run", help="run a research swarm and write the brief")
     p.add_argument("--db", required=True)
@@ -177,7 +187,8 @@ def main(argv=None) -> int:
     if a.cmd == "snapshot":
         if a.source == "live":
             from .live import export_snapshot
-            sid = export_snapshot(a.out, load_universe(a.universe), hours=a.hours)
+            sid = export_snapshot(a.out, load_universe(a.universe), hours=a.hours, historical=a.as_of is not None,
+                                  now_ms=None if a.as_of is None else int(a.as_of * 1000))
         else:
             sid = build_snapshot(a.out, load_universe(a.universe), hours=a.hours, as_of=a.as_of)
         print(f"snapshot {sid} -> {a.out}")

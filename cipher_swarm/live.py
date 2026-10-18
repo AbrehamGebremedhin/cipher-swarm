@@ -128,13 +128,18 @@ def parse_hl_funding(rows: list) -> list[tuple]:
 
 
 # ---------------------------------------------------------------- fetchers
-def fetch_symbol(symbol: str, hours: int, now_ms: int, fetch: Fetch = http_fetch, pause: float = 0.15) -> dict:
+def fetch_symbol(symbol: str, hours: int, now_ms: int, fetch: Fetch = http_fetch, pause: float = 0.15,
+                 historical: bool = False) -> dict:
+    """historical: the window ends at now_ms in the past. Every paged request gets an endTime, and the endpoints
+    that only serve "now" (open interest, taker flow, predicted funding) are skipped: filling a past window with
+    today's values would be look-ahead."""
     start = now_ms - (hours + 2) * HOUR_MS
+    end = {"endTime": now_ms - 1} if historical else {}
 
     def paged_klines(path):
         rows, cursor = [], start
         for _ in range(hours // 1500 + 2):  # 1500 bars per page; longer histories (for ES, MC) need several
-            page = fetch(_q(path, symbol=symbol, interval="1h", startTime=cursor, limit=1500), None)
+            page = fetch(_q(path, symbol=symbol, interval="1h", startTime=cursor, limit=1500, **end), None)
             time.sleep(pause)
             if not page:
                 break
@@ -147,7 +152,7 @@ def fetch_symbol(symbol: str, hours: int, now_ms: int, fetch: Fetch = http_fetch
     kl = paged_klines("/fapi/v1/klines")
     fr, cursor = [], start
     for _ in range(10):  # 1000 rows per page; a 1h-interval symbol needs two pages for 60 days
-        page = fetch(_q("/fapi/v1/fundingRate", symbol=symbol, startTime=cursor, limit=1000), None)
+        page = fetch(_q("/fapi/v1/fundingRate", symbol=symbol, startTime=cursor, limit=1000, **end), None)
         time.sleep(pause)
         if not page:
             break
@@ -156,12 +161,12 @@ def fetch_symbol(symbol: str, hours: int, now_ms: int, fetch: Fetch = http_fetch
             break
         cursor = max(int(r["fundingTime"]) for r in page) + 1
     pr = paged_klines("/fapi/v1/premiumIndexKlines")
-    oi = fetch(_q("/futures/data/openInterestHist", symbol=symbol, period="1h", limit=500), None)
+    oi = [] if historical else fetch(_q("/futures/data/openInterestHist", symbol=symbol, period="1h", limit=500), None)
     time.sleep(pause)
     coin = HL_COIN_OVERRIDES.get(symbol, symbol.removesuffix("USDT"))
     hl, cursor = [], start
     for _ in range(20):  # paginate; each page is capped server-side
-        page = fetch(HYPERLIQUID, {"type": "fundingHistory", "coin": coin, "startTime": cursor})
+        page = fetch(HYPERLIQUID, {"type": "fundingHistory", "coin": coin, "startTime": cursor, **end})
         if not isinstance(page, list) or not page:
             break
         hl += page
@@ -170,9 +175,9 @@ def fetch_symbol(symbol: str, hours: int, now_ms: int, fetch: Fetch = http_fetch
             break
         cursor = last + 1
         time.sleep(pause)
-    tk = fetch(_q("/futures/data/takerlongshortRatio", symbol=symbol, period="1h", limit=500), None)
+    tk = [] if historical else fetch(_q("/futures/data/takerlongshortRatio", symbol=symbol, period="1h", limit=500), None)
     time.sleep(pause)
-    pi = fetch(_q("/fapi/v1/premiumIndex", symbol=symbol), None)
+    pi = {} if historical else fetch(_q("/fapi/v1/premiumIndex", symbol=symbol), None)
     time.sleep(pause)
     funding = parse_funding(fr)
     from .quant import infer_interval_h
@@ -190,7 +195,7 @@ def fetch_symbol(symbol: str, hours: int, now_ms: int, fetch: Fetch = http_fetch
 
 
 def export_snapshot(path: str, universe: dict, hours: int = 1440, fetch: Fetch = http_fetch,
-                    now_ms: Optional[int] = None, pause: float = 0.15) -> str:
+                    now_ms: Optional[int] = None, pause: float = 0.15, historical: bool = False) -> str:
     """Fetch every trading symbol and write a snapshot atomically. Training-only symbols are not
     exported: the swarm never researches them."""
     now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
@@ -202,11 +207,11 @@ def export_snapshot(path: str, universe: dict, hours: int = 1440, fetch: Fetch =
     db.executescript(SCHEMA)
     counts = {}
     try:
-        hl_pred = parse_hl_predicted(fetch(HYPERLIQUID, {"type": "predictedFundings"}), now_ms)
+        hl_pred = {} if historical else parse_hl_predicted(fetch(HYPERLIQUID, {"type": "predictedFundings"}), now_ms)
     except Exception:  # optional data: a failure here must not lose the export
         hl_pred = {}
     for sym in trading_symbols(universe):
-        d = fetch_symbol(sym, hours, now_ms, fetch, pause)
+        d = fetch_symbol(sym, hours, now_ms, fetch, pause, historical)
         coin = HL_COIN_OVERRIDES.get(sym, sym.removesuffix("USDT"))
         if coin in hl_pred:
             d["predicted"] = d["predicted"] + [hl_pred[coin]]
@@ -223,7 +228,7 @@ def export_snapshot(path: str, universe: dict, hours: int = 1440, fetch: Fetch =
     db.executemany("INSERT INTO meta VALUES (?,?)", [
         ("snapshot_id", sid), ("as_of", str(as_of)), ("source", "live"), ("hours", str(hours)),
         ("counts", blob),
-    ])
+    ] + ([("historical", "1")] if historical else []))
     db.commit()
     db.close()
     os.replace(tmp, path)
