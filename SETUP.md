@@ -108,6 +108,8 @@ Keep the key in your shell or a local file outside the repo. Never commit it.
 
 ## Environment variables
 
+Put them in a `.env` file in the repo root (`cp .env.example .env`); it is git-ignored and loaded automatically. Real shell variables override it.
+
 | Variable | Purpose |
 |---|---|
 | `SWARM_MOCK` | Mock model settings, e.g. `'{"latency_s":0}'` |

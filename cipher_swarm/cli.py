@@ -17,7 +17,20 @@ from .store import Store
 from .supervisor import run_swarm
 
 
+def _load_dotenv(path=".env"):
+    # ponytail: KEY=VALUE lines only; real env vars win. No quoting rules beyond stripping quotes.
+    try:
+        lines = open(path, encoding="utf-8").read().splitlines()
+    except OSError:
+        return
+    for ln in lines:
+        k, sep, v = ln.strip().partition("=")
+        if sep and not k.startswith("#"):
+            os.environ.setdefault(k.strip(), v.strip().strip("\"'"))
+
+
 def main(argv=None) -> int:
+    _load_dotenv()
     ap = argparse.ArgumentParser(prog="cipher_swarm")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
