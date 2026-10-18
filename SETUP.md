@@ -97,10 +97,10 @@ Start with this small slice. Some refuted findings are normal: that is the verif
 
 1. Make a testnet account at portal.hedera.com. Note the account ID and the DER-encoded ECDSA private key.
 2. ```bash
-   pip install hiero_sdk_python        # in a venv if you prefer
+   uv sync                             # installs hiero_sdk_python into .venv
    export HEDERA_OPERATOR_ID=0.0.xxxxx
    export HEDERA_OPERATOR_KEY=302e...
-   python3 -m cipher_swarm preflight --ledger hedera:testnet
+   uv run python -m cipher_swarm preflight --ledger hedera:testnet
    ```
 3. Add `--ledger hedera:testnet` to a `run`, and verify with `--ledger hedera:testnet` on `verify-ledger`. Look up the topic ID in `defense.json` on hashscan.io (testnet).
 
