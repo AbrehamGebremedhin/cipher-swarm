@@ -24,6 +24,7 @@ python -W ignore -m unittest discover -s tests                      # 178 tests,
 python -m cipher_swarm preflight [--llm deepseek] [--ledger hedera:testnet]   # check keys, network, model names
 python -m cipher_swarm snapshot --source live --as-of 2026-05-08 --hours 4488 --out hist.db   # historical window (no OI, taker flow or predicted funding)
 python -m cipher_swarm calibration --scores scores.db   # forecaster vs the causal base rate, paired block bootstrap, buckets
+./daily.sh                                              # daily forward test: live snapshot, resolve, forecast, calibration (you install the cron entry)
 ```
 
 ## How it works
