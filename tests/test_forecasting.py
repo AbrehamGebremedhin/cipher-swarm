@@ -1,4 +1,5 @@
 import copy
+import gc
 import json
 import math
 import os
@@ -31,6 +32,7 @@ class Base(unittest.TestCase):
     def tearDownClass(cls):
         cls.full.close()
         cls.cut.close()
+        gc.collect()  # a Snapshot whose constructor raised keeps its connection until collected; Windows cannot delete an open file
         cls.dir.cleanup()
 
 
