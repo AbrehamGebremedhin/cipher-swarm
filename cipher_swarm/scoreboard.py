@@ -7,6 +7,7 @@ verdicts, forecast Brier scores) accumulate here and feed reputation weights.
 """
 from __future__ import annotations
 
+import bisect
 import hashlib
 import json
 import math
@@ -142,11 +143,29 @@ class Scoreboard:
             base = self.db.execute("SELECT AVG(y) FROM forecasts WHERE resolved=1 AND qtype=?", (qt,)).fetchone()[0]
             out["by_qtype"][qt] = {"n": n, "brier": round(tot / n, 4) if n else None,
                                    "base_rate": round(base, 3) if base is not None else None,
-                                   "climatology_brier": round(base * (1 - base), 4) if base is not None else None}
+                                   # in-sample oracle: uses the outcomes it is compared against
+                                   "climatology_brier": round(base * (1 - base), 4) if base is not None else None,
+                                   "causal_climatology_brier": self._causal_climatology(qt)}
         n, tot = self.stat("interval:vol24", "covered")
         out["coverage"] = {"vol24": {"n": n, "coverage": round(tot / n, 3) if n else None, "nominal": 1 - F.VOL_ALPHA,
                                      "rm_offset": round(self.rm_offset(), 4)}}
         return out
+
+    def _causal_climatology(self, qtype: str, min_n: int = 100) -> Optional[float]:
+        """Brier of 'predict the base rate of outcomes already known at t0', over the forecasts that have
+        at least min_n such outcomes. Compare it with the ensemble Brier on the same forecasts, not on all."""
+        rows = self.db.execute("SELECT t0, horizon_h, y FROM forecasts WHERE resolved=1 AND qtype=?", (qtype,)).fetchall()
+        ends = sorted((t0 + h * 3600, y) for t0, h, y in rows)
+        times, cum, tot = [e for e, _ in ends], [], 0
+        for _, y in ends:
+            tot += y
+            cum.append(tot)
+        losses = []
+        for t0, _, y in rows:
+            k = bisect.bisect_right(times, t0)
+            if k >= min_n:
+                losses.append((cum[k - 1] / k - y) ** 2)
+        return round(sum(losses) / len(losses), 4) if losses else None
 
     def reputation(self) -> dict:
         """Per-agent reputation from everything the scoreboard has seen: verifier pass rate (Laplace-smoothed),
