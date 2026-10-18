@@ -9,9 +9,14 @@ The verifier applies these same rules to recomputed metrics, so an agent's
 from __future__ import annotations
 
 # ---- strategy constants (Sleeve A cost model and short-leg risk) -------------
+# Fees are per side, in basis points, for a regular (VIP 0) Binance account paying taker on both legs:
+# USDS-M perp taker 0.05% (checked on Binance's fee page, 2026-10-18); spot taker 0.10% (standard rate, not
+# re-checked). BNB discounts (10% on futures) are NOT applied. A higher tier lowers these; change them here.
+FEES_BPS = {"perp_taker": 5.0, "spot_taker": 10.0}
 COSTS = {
-    "round_trip_bps": 30.0,  # perp taker 5 + spot taker 10, in and out
-    "hold_days": 14.0,       # assumed holding period to amortize entry/exit
+    # enter and exit both legs: 2 * (perp + spot) = 30 bps
+    "round_trip_bps": 2 * (FEES_BPS["perp_taker"] + FEES_BPS["spot_taker"]),
+    "hold_days": 14.0,       # assumed holding period to amortize entry/exit (a guess, not Cipher v2 policy)
 }
 LIQ = {
     "leverage": 3.0,         # isolated short perp leg
