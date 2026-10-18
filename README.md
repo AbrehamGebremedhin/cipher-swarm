@@ -20,7 +20,7 @@ python -m cipher_swarm gate --brief brief.json                      # what the r
 python -m cipher_swarm replay --db swarm.db --run-id <id> --snapshot snap.db
 python -m cipher_swarm kill --db swarm.db --run-id <id>             # kill switch
 python -m cipher_swarm eval --workers 1,4 --profiles clean,faulty
-python -W ignore -m unittest discover -s tests                      # 178 tests, ~4 min
+python -W ignore -m unittest discover -s tests                      # 237 tests, about 7 min on Linux or WSL
 python -m cipher_swarm preflight [--llm deepseek] [--ledger hedera:testnet]   # check keys, network, model names
 python -m cipher_swarm snapshot --source live --as-of 2026-05-08 --hours 4488 --out hist.db   # historical window (no OI, taker flow or predicted funding)
 python -m cipher_swarm calibration --scores scores.db   # forecaster vs the causal base rate, paired block bootstrap, buckets
@@ -151,7 +151,7 @@ python -m cipher_swarm walkforward --snapshot long.db --scores wf.db            
 
 Walk-forward on 150 synthetic days, 12 coins, 1,344 forecasts:
 
-| Question | Brier (ensemble) | Always guessing the base rate |
+| Question | Brier (ensemble) | Always guessing the base rate (in-sample, so flattering to it) |
 |---|---|---|
 | `fund_hi` | 0.080 | 0.247 |
 | `up_7d` | 0.232 | 0.223 |
@@ -271,6 +271,39 @@ With the mock this only rediscovers the 5 rigor cues the mock was programmed to 
 | swarm with everything on | ledger OK; 12 cells defended; 10 HCS-10 conversations, 0 problems |
 
 [Certain] The simulated AI forecasters made things worse than the quant baseline alone. They are the baseline plus bias and noise, so they carry no new information. Reputation weighting reduced the damage but did not remove it. An extra forecaster only helps if it knows something the baseline doesn't. That is the bar a real model has to clear in the scoreboard before its weight should rise.
+
+## First real-data check of the forecasts (Jan–Apr 2026)
+
+**Nothing in this repo proves value on real markets.** This is the one check that has been run on real data, and it did not flatter the forecaster.
+
+**What was run.** A walk-forward over real Binance and Hyperliquid history: 24 coins, a forecast every 72 hours from 1 January to about 1 May 2026 (41 cut-offs), each scored against what actually happened next. No model was called. The snapshot was built with `snapshot --source live --as-of 2026-05-08 --hours 4488`. That mode leaves out open interest, taker flow and predicted funding, because those endpoints only serve "now" and filling a spring window with October values would be lookahead. So this tested the version of the system with the least information.
+
+**What it found**, comparing the ensemble with a base-rate forecaster that only uses outcomes already known at each cut-off (`python -m cipher_swarm calibration --scores scores.db`):
+
+| Question | Ensemble vs causal base rate (Brier difference, negative = better) | 95% interval | In plain words |
+|---|---|---|---|
+| `fund_hi` | +0.0088 | +0.005 to +0.013 | worse than always predicting the base rate |
+| `liq_touch_7d` | +0.0024 | about +0.0003 to +0.0059, depending on block length | worse, narrowly |
+| `up_7d` | −0.0073 | −0.05 to +0.03 | cannot tell |
+| `vol_up_24h` | +0.0145 | −0.02 to +0.04 | cannot tell |
+
+- **`fund_hi` was overconfident.** The 85 forecasts at about 27% had no hits at all. The regime matters: BTC paid about 1.6% APR in this window, against the carry rule's 7.8% APR hurdle. A likely reason, not tested, is that funding spikes reverted quickly. This says the model did not work in this window, not that funding never persists.
+- **Why a causal base rate.** Comparing with the whole-sample base rate (the `climatology_brier` column) uses the outcomes being scored, which no real forecaster has, so it flatters the benchmark. The interval comes from a block bootstrap over cut-offs, because forecasts at one cut-off share a market and 7-day questions overlap.
+- **Rare events cannot be tested yet.** The test had 9 `fund_hi` positives and 7 `liq_touch_7d` positives. With that few, skill is untestable; only calibration can be checked. Expect roughly 7 `fund_hi` positives per month at one cut-off a day, and fewer independent ones, since consecutive days of one funding episode count separately. Rare-event questions need months of forward data.
+- **The carry rule's backtest ("doubtful" in the sceptic) looks like a cost story, not a bug.** The funding leg of the carry P&L reconciles to the raw funding rows (checked on BTCUSDT and on TIAUSDT, which settles every 4h). The 7.8% hurdle (30 bps round trip over 14 days) sat far above what funding paid: with a threshold of 4% or more no coin was ever chosen, and at 0% the rotation in and out is the likely loser. That second part was read from the code, not decomposed.
+- **One window, one regime.** None of this says the forecaster is useless in other regimes. It says this window gives no reason to trust it.
+
+**What changed because of it.** The ensemble now has a `base_rate` member for every question type: `(positives + 1) / (n + 2)` over the outcomes whose horizon had ended by the forecast's time (0.5 when there are none), scored like any other member. Aggregation weights are now per agent and per question type, since a Brier score on a rare-event question is not comparable with one on a coin-flip question. On synthetic data, where funding persistence is built in, this costs a little: walk-forward Brier 0.1429 → 0.1439 (`fund_hi` 0.0721 → 0.0736, `up_7d` 0.2222 → 0.2297, `vol_up_24h` 0.2530 → 0.2454, `liq_touch_7d` 0.0244 → 0.0268). On the quick lab's 90-day, 6-coin walk-forward the early-history cost is larger for rare events: `liq_touch_7d` goes from 0.001 to 0.006, because the member says 0.5 until it has seen outcomes and starts with the same weight as the quant forecast. The synthetic tables earlier in this README were produced before the member existed and were not regenerated. No claim is made about real data; the forward test below is what will show it.
+
+**Forward test, which is out-of-sample by construction:**
+
+```bash
+./daily.sh                                  # live snapshot, resolve what is due, record today's forecasts, write a calibration report
+SWARM_DAILY_LLM=deepseek ./daily.sh         # real research model instead of the free mock (about 450k tokens a day)
+python -m cipher_swarm calibration --scores runs/daily/scores.db     # causal benchmark, bootstrap interval, calibration buckets
+```
+
+`daily.sh` writes to `runs/daily/`. It stops with a clear message and a non-zero exit on a Binance 403/451, finds `uv` even under cron's minimal PATH, and gives a same-day rerun its own run id. `SWARM_DAILY_SOURCE=synthetic` runs it with no network (testing only). Installing the cron entry is left to you; the top of the script has an example line.
 
 ## Ledger (Hedera) and the defense round
 

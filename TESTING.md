@@ -1,6 +1,6 @@
 # Test plan: first live run
 
-Status: **ready for test** (tag `test-ready-2026-10-17`). All 158 offline tests pass. Three things have never run against the real world: the live exporter, the DeepSeek client and the Hedera adapter. The stages below bring them in one at a time, so a failure points at one thing.
+Status: **ready for test** (tag `test-ready-2026-10-17`). All 237 offline tests pass. Three things have never run against the real world: the live exporter, the DeepSeek client and the Hedera adapter. The stages below bring them in one at a time, so a failure points at one thing.
 
 Run everything from the repo root. Stop at the first stage that fails, and keep its output.
 
@@ -8,7 +8,7 @@ Run everything from the repo root. Stop at the first stage that fails, and keep 
 
 ```bash
 python3 --version                                   # needs 3.11+
-python3 -W ignore -m unittest discover -s tests     # expect: Ran 158 tests ... OK
+python3 -W ignore -m unittest discover -s tests     # expect: Ran 237 tests ... OK (about 7 min; on Windows use WSL, the chaos tests need SIGKILL)
 ```
 **Pass:** OK. **If not:** don't go further; the failure is environmental (Python version, disk).
 
@@ -111,6 +111,21 @@ python -m cipher_swarm verify-hcs10 --db runs.db --run-id <run> --ledger hedera:
 `--hcs10` creates 7 topics (a registry, and an inbound and an outbound topic for each of the 3 agents) plus one
 per defended cell, then 3 registrations and up to 5 messages per cell: around 60–90 testnet transactions for 12 cells. The evolved prompt from the mock lab only contains the mock's cues; evolve against
 DeepSeek (`evolve --model deepseek --reflector deepseek --rounds 8`) before using `--prompt-file` with a real model.
+
+## Stage 8: forward test and calibration (no keys, free; run it daily)
+
+The only out-of-sample evidence is forecasts recorded now and scored later. `daily.sh` does the whole loop: preflight, live snapshot, `resolve` what has come due, record today's forecasts, write a calibration report.
+
+```bash
+./daily.sh                                       # mock research model, quant and base-rate forecasts only; output in runs/daily/
+SWARM_DAILY_SOURCE=synthetic ./daily.sh          # same loop with no network (testing the script only)
+python -m cipher_swarm calibration --scores runs/daily/scores.db
+```
+**Pass:** the script ends with `== done`; `scores.db` gains about 96 forecasts a day (24 coins x 4 questions); from the second day on, `resolve` reports resolved forecasts, as the 24h and 72h horizons come due. Install the cron entry yourself (an example line is at the top of `daily.sh`); cron has a minimal PATH, which the script handles.
+
+**How to read `calibration`:** for each question type it prints the ensemble's Brier score against a base rate built only from outcomes already known (negative difference = the forecaster is better), a block-bootstrap 95% interval, and a predicted-vs-observed table. A verdict of "cannot tell" means exactly that. Rare-event questions (`fund_hi`, `liq_touch_7d`) need months: the Jan–Apr 2026 check had 9 and 7 positives, which cannot show skill, only calibration. At one cut-off a day expect roughly 7 `fund_hi` positives a month, and fewer independent ones.
+
+**What the Jan–Apr 2026 check found** (details in the README): the quant forecaster was worse than the causal base rate on `fund_hi` and `liq_touch_7d`, and the other two could not be told apart. That is one window and one funding regime; nothing here proves value on real markets. Rebuild such a window with `snapshot --source live --as-of YYYY-MM-DD --hours N` (no open interest, taker flow or predicted funding, since those only exist for now), then `walkforward` and `calibration`.
 
 ## Before trusting any of it
 
