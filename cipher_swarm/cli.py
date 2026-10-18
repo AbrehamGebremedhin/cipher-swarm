@@ -132,6 +132,13 @@ def main(argv=None) -> int:
     p = sub.add_parser("scores", help="track records: forecast accuracy, calibration, agent reputations")
     p.add_argument("--scores", required=True)
 
+    p = sub.add_parser("calibration", help="forecaster vs the causal base rate: paired block bootstrap and calibration buckets")
+    p.add_argument("--scores", required=True)
+    p.add_argument("--min-n", type=int, default=100, help="resolved outcomes needed before the base rate is used")
+    p.add_argument("--block", type=int, default=3, help="bootstrap block length, in cut-offs")
+    p.add_argument("--boot", type=int, default=5000)
+    p.add_argument("--seed", type=int, default=7)
+
     p = sub.add_parser("evolve", help="reflective prompt evolution for the research agents (GEPA-style)")
     p.add_argument("--snapshot", required=True)
     p.add_argument("--universe")
@@ -301,6 +308,9 @@ def main(argv=None) -> int:
         b = Scoreboard(a.scores)
         print(json.dumps(b.report(), indent=2))
         b.close()
+    elif a.cmd == "calibration":
+        from .calibration import report as calibration_report
+        print(json.dumps(calibration_report(a.scores, a.min_n, a.block, a.boot, a.seed), indent=2))
     elif a.cmd == "evolve":
         from . import evolve as E
         from .llm import parse_model

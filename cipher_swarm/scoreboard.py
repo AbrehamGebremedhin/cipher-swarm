@@ -31,6 +31,21 @@ PRIOR_BRIER = 0.25
 RM_GAMMA0, RM_LAMBDA, RM_BETA = 0.05, 0.05, 0.6
 
 
+def causal_base_rates(rows: list, min_n: int) -> list:
+    """rows: (t0, horizon_h, y). For each, the mean y of rows whose horizon had ended by its t0, or None while
+    fewer than min_n such outcomes exist. Uses nothing that was unknown at t0."""
+    ends = sorted((t0 + h * 3600, y) for t0, h, y in rows)
+    times, cum, tot = [e for e, _ in ends], [], 0
+    for _, y in ends:
+        tot += y
+        cum.append(tot)
+    out = []
+    for t0, _, _ in rows:
+        k = bisect.bisect_right(times, t0)
+        out.append(cum[k - 1] / k if k >= min_n else None)
+    return out
+
+
 class Scoreboard:
     def __init__(self, path: str):
         self.path = path
@@ -155,16 +170,7 @@ class Scoreboard:
         """Brier of 'predict the base rate of outcomes already known at t0', over the forecasts that have
         at least min_n such outcomes. Compare it with the ensemble Brier on the same forecasts, not on all."""
         rows = self.db.execute("SELECT t0, horizon_h, y FROM forecasts WHERE resolved=1 AND qtype=?", (qtype,)).fetchall()
-        ends = sorted((t0 + h * 3600, y) for t0, h, y in rows)
-        times, cum, tot = [e for e, _ in ends], [], 0
-        for _, y in ends:
-            tot += y
-            cum.append(tot)
-        losses = []
-        for t0, _, y in rows:
-            k = bisect.bisect_right(times, t0)
-            if k >= min_n:
-                losses.append((cum[k - 1] / k - y) ** 2)
+        losses = [(p - y) ** 2 for (_, _, y), p in zip(rows, causal_base_rates(rows, min_n)) if p is not None]
         return round(sum(losses) / len(losses), 4) if losses else None
 
     def reputation(self) -> dict:
