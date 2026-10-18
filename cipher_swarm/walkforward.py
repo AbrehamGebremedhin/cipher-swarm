@@ -72,7 +72,8 @@ def run(snapshot_path: str, board: Scoreboard, symbols: list, qtypes: Optional[l
                     except (F.NotEnoughData, ValueError):
                         stats["skipped"] += 1
                         continue
-                    members = [{"agent": "quant", "p": rec["p_quant"]}]
+                    members = [{"agent": "quant", "p": rec["p_quant"]},
+                               {"agent": "base_rate", "p": round(board.base_rate(qt, rec["t0"]), 6)}]
                     if models.get(qt):
                         members.append({"agent": "meta", "p": round(ML.predict(models[qt], rec), 6)})
                         stats["meta_used"] += 1
@@ -82,7 +83,7 @@ def run(snapshot_path: str, board: Scoreboard, symbols: list, qtypes: Optional[l
                             members.append({"agent": p["name"], "p": round(persona_forecast(
                                 p["name"], p["bias"], p["noise"], rec["p_quant"], f"{c}:{rec['qid']}"), 6)})
                         stats["asked_ai"] += 1
-                    w = [board.weight(m["agent"]) if weighted else 1.0 for m in members]
+                    w = [board.weight(m["agent"], qt) if weighted else 1.0 for m in members]
                     rec.update(members=members, weights=[round(x, 4) for x in w], routed_to_ai=ask,
                                p_final=round(q.aggregate_logodds([m["p"] for m in members], w, extremize), 6))
                     fs.append(rec)

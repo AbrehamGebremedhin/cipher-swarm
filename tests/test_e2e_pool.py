@@ -55,7 +55,8 @@ class PoolE2E(unittest.TestCase):
             self.assertEqual(prios, sorted(prios, reverse=True))
 
             fdoc = get_forecasts(st, "p1")
-            self.assertTrue(all(len(f["members"]) == 3 for f in fdoc["forecasts"]))  # quant + both models
+            self.assertTrue(all(len(f["members"]) == 4 for f in fdoc["forecasts"]))  # quant + base rate + both models
+            self.assertTrue(all(f["members"][1]["agent"] == "base_rate" for f in fdoc["forecasts"]))
 
             res = L.verify_run(st, "p1", L.LocalLedger(lp, read_only=True))
             self.assertTrue(res["ok"], res["problems"])

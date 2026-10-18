@@ -31,19 +31,24 @@ PRIOR_BRIER = 0.25
 RM_GAMMA0, RM_LAMBDA, RM_BETA = 0.05, 0.05, 0.6
 
 
-def causal_base_rates(rows: list, min_n: int) -> list:
-    """rows: (t0, horizon_h, y). For each, the mean y of rows whose horizon had ended by its t0, or None while
-    fewer than min_n such outcomes exist. Uses nothing that was unknown at t0."""
+def causal_counts(rows: list, at: Optional[list] = None) -> list:
+    """rows: (t0, horizon_h, y). For each time in `at` (default: each row's own t0), the pair (n, positives) over
+    the rows whose horizon had ended at or before that time. This is the only definition of "known at t0"."""
     ends = sorted((t0 + h * 3600, y) for t0, h, y in rows)
     times, cum, tot = [e for e, _ in ends], [], 0
     for _, y in ends:
         tot += y
         cum.append(tot)
     out = []
-    for t0, _, _ in rows:
-        k = bisect.bisect_right(times, t0)
-        out.append(cum[k - 1] / k if k >= min_n else None)
+    for t in [r[0] for r in rows] if at is None else at:
+        k = bisect.bisect_right(times, t)
+        out.append((k, cum[k - 1] if k else 0))
     return out
+
+
+def causal_base_rates(rows: list, min_n: int) -> list:
+    """For each row, the mean y of the outcomes known at its t0, or None while fewer than min_n are known."""
+    return [pos / n if n >= max(1, min_n) else None for n, pos in causal_counts(rows)]
 
 
 class Scoreboard:
@@ -66,13 +71,22 @@ class Scoreboard:
     def agents(self) -> list[str]:
         return [r[0] for r in self.db.execute("SELECT DISTINCT agent FROM agent_stats ORDER BY agent")]
 
-    def shrunk_brier(self, agent: str) -> float:
-        n, tot = self.stat(agent, "brier")
+    def shrunk_brier(self, agent: str, qtype: Optional[str] = None) -> float:
+        n, tot = self.stat(agent, "brier" if qtype is None else f"brier:{qtype}")
         return (tot + PRIOR_N * PRIOR_BRIER) / (n + PRIOR_N)
 
-    def weight(self, agent: str) -> float:
-        """Forecast aggregation weight: better (lower) shrunk Brier gets more say; a new agent starts at 1."""
-        return PRIOR_BRIER / max(0.02, self.shrunk_brier(agent))
+    def weight(self, agent: str, qtype: Optional[str] = None) -> float:
+        """Forecast aggregation weight: better (lower) shrunk Brier gets more say; a new agent starts at 1.
+        With a qtype the Brier is that question type's own: Brier scores of a rare-event question and of a coin-flip
+        question are not comparable, so an agent is weighed against the others on the same kind of question."""
+        return PRIOR_BRIER / max(0.02, self.shrunk_brier(agent, qtype))
+
+    def base_rate(self, qtype: str, t0: float) -> float:
+        """(positives + 1) / (n + 2) over this question type's outcomes already known at t0 (Laplace's rule).
+        With no outcomes yet it is 0.5. Causal: it counts only forecasts whose horizon had ended by t0."""
+        rows = self.db.execute("SELECT t0, horizon_h, y FROM forecasts WHERE resolved=1 AND qtype=?", (qtype,)).fetchall()
+        n, pos = causal_counts(rows, [t0])[0]
+        return (pos + 1) / (n + 2)
 
     def pass_rate(self, agent: str) -> float:
         n, tot = self.stat(agent, "verified")

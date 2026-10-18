@@ -94,6 +94,8 @@ def forecast(claim, ctx):
     except (F.NotEnoughData, ToolError, ValueError) as e:
         raise r.TaskFailure(f"no forecast: {e}", retryable=False)
     members = [{"agent": "quant", "p": rec["p_quant"]}]
+    if board:
+        members.append({"agent": "base_rate", "p": round(board.base_rate(qt, rec["t0"]), 6)})
     if board and os.environ.get("SWARM_META") == "1":
         from . import metalabel as ML
         model = ML.model_for(board, qt)
@@ -108,7 +110,7 @@ def forecast(claim, ctx):
                 members.append({"agent": getattr(llm, "agent", "unknown"), "p": round(ask_model(ctx, claim, rec), 6)})
             finally:
                 ctx.llm = ctx_llm
-    weights = [board.weight(m["agent"]) if board else 1.0 for m in members]
+    weights = [board.weight(m["agent"], qt) if board else 1.0 for m in members]
     rec["members"] = members
     rec["weights"] = [round(w, 4) for w in weights]
     rec["p_final"] = round(q.aggregate_logodds([m["p"] for m in members], weights, FORECAST["extremize"]), 6)

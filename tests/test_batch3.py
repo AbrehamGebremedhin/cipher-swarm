@@ -221,7 +221,8 @@ class TestWalkForwardMeta(unittest.TestCase):
             self.assertLess(out["meta_used"], out["forecasts"])
             first = b.db.execute("SELECT MIN(t0) FROM forecasts").fetchone()[0]
             early = [json.loads(r[0]) for r in b.db.execute("SELECT members FROM forecasts WHERE t0=?", (first,))]
-            self.assertTrue(all(len(m) == 1 for m in early))  # nothing resolved yet at the first cut-off
+            # nothing resolved yet at the first cut-off: no meta model, and the base rate is still the uninformed 0.5
+            self.assertTrue(all([x["agent"] for x in m] == ["quant", "base_rate"] and m[1]["p"] == 0.5 for m in early))
             self.assertIn("meta", b.report()["agents"])
             b.close()
 
