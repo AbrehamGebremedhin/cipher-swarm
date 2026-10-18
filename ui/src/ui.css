@@ -586,3 +586,168 @@ table.data th.r {
   color: var(--text-1);
   text-decoration: none;
 }
+
+/* ---------------------------------------------------------------- views: shared */
+.view-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+.view-canvas {
+  position: relative;
+  min-height: 0;
+  overflow: hidden;
+}
+.legend {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-left: auto;
+  padding: 4px 10px;
+  border-radius: var(--r-2);
+  background: rgba(13, 13, 13, 0.75);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.g {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+}
+.g-pending {
+  border: 1.5px solid var(--faint);
+}
+.g-claimed {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px rgba(57, 135, 229, 0.3);
+}
+.g-done {
+  background: var(--done);
+  border-radius: 50%;
+}
+.g-retry {
+  background: var(--warning);
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+.g-dead {
+  background: var(--critical);
+  clip-path: polygon(20% 0, 50% 30%, 80% 0, 100% 20%, 70% 50%, 100% 80%, 80% 100%, 50% 70%, 20% 100%, 0 80%, 30% 50%, 0 20%);
+}
+.g-skipped {
+  height: 3px;
+  background: var(--faint);
+}
+.g-expired {
+  background: var(--serious);
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+.tooltip {
+  position: absolute;
+  z-index: 10;
+  pointer-events: none;
+  min-width: 180px;
+  max-width: 260px;
+  padding: 10px 12px;
+  border-radius: var(--r-2);
+  background: rgba(30, 30, 28, 0.97);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  display: grid;
+  gap: 2px;
+  font-size: 12.5px;
+}
+.tt-value {
+  font-weight: 650;
+  font-size: 14px;
+}
+
+.dag,
+.lanes {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-rows: auto 1fr;
+}
+.dag-canvas {
+  display: block;
+  touch-action: none;
+}
+.dag-canvas:focus-visible {
+  outline-offset: -2px;
+}
+.stage-table {
+  position: absolute;
+  inset: 12px;
+  overflow: auto;
+}
+.stackbar {
+  display: flex;
+  gap: 2px;
+  height: 10px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--surface-3);
+}
+.stackbar span {
+  display: block;
+  min-width: 2px;
+}
+.sb-done {
+  background: var(--done);
+}
+.sb-claimed {
+  background: var(--accent);
+}
+.sb-retry {
+  background: var(--warning);
+}
+.sb-pending {
+  background: var(--pending);
+}
+.sb-dead {
+  background: var(--critical);
+}
+.sb-skipped {
+  background: var(--faint);
+}
+
+/* ---------------------------------------------------------------- lanes */
+.lane-labels {
+  position: absolute;
+  left: 8px;
+  top: 0;
+}
+.lane-label {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  border-radius: var(--r-2);
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+}
+.lane-label > span {
+  max-width: 100%;
+}
+.lane-label:hover,
+.lane-label.on {
+  background: var(--surface-3);
+}
