@@ -208,6 +208,19 @@ class TestWalkForward(unittest.TestCase):
             self.assertEqual(out["asked_ai"], 0)
             b.close()
 
+    def test_causal_climatology_uses_only_outcomes_known_at_t0(self):
+        with tempfile.TemporaryDirectory() as dd:
+            b = Scoreboard(os.path.join(dd, "s.db"))
+            # (t0, y), horizon 1h: A and B end at 3600, C at 7200, D at 10800
+            for i, (t0, y) in enumerate([(0, 1), (0, 0), (3600, 1), (7200, 0)]):
+                b.db.execute("INSERT INTO forecasts(fid, run_id, symbol, qtype, t0, horizon_h, p_final, resolved, y)"
+                             " VALUES (?,?,?,?,?,?,?,1,?)", (f"f{i}", "r", "BTCUSDT", "fund_hi", t0, 1, 0.5, y))
+            # min_n=2: A, B have no history and are skipped. C sees {A, B}: base 1/2, loss 0.25.
+            # D sees {A, B, C}: base 2/3, loss 4/9. Mean 0.3472.
+            self.assertAlmostEqual(b._causal_climatology("fund_hi", min_n=2), 0.3472, places=4)
+            self.assertIsNone(b._causal_climatology("fund_hi", min_n=10))
+            b.close()
+
 
 if __name__ == "__main__":
     unittest.main()
