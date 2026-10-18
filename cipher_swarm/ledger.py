@@ -186,7 +186,7 @@ class HederaLedger:
         if self._client is None:
             sdk = self._sdk
             if sdk is None:
-                import hiero_sdk_python as sdk  # pip install hiero_sdk_python
+                import hiero_sdk_python as sdk  # uv sync
                 self._sdk = sdk
             op_id = sdk.AccountId.from_string(os.environ["HEDERA_OPERATOR_ID"])
             self._key = sdk.PrivateKey.from_string_der(os.environ["HEDERA_OPERATOR_KEY"])

@@ -91,7 +91,7 @@ def run_checks(llm: str = "mock", ledger: Optional[str] = None, http: Callable =
     check("binance futures API", binance, "is the VPS IP region-blocked by Binance?")
     check("hyperliquid API", hyperliquid)
     check("deepseek", deepseek, "check the key and SWARM_DEEPSEEK_MODEL")
-    check("hedera", hedera, "pip install hiero_sdk_python; set HEDERA_OPERATOR_ID/KEY")
+    check("hedera", hedera, "uv sync; set HEDERA_OPERATOR_ID/KEY")
     return out
 
 

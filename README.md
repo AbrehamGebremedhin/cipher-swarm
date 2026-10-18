@@ -307,7 +307,7 @@ Nothing in the defense changes a number in the brief. It tells you how much to t
 
 To try it on testnet:
 1. Create a testnet account at portal.hedera.com.
-2. `pip install hiero_sdk_python`
+2. `uv sync`
 3. `export HEDERA_OPERATOR_ID=0.0.x HEDERA_OPERATOR_KEY=<DER ECDSA key>`
 4. Run with `--ledger hedera:testnet`. Optionally set `SWARM_LEDGER_TOPIC=0.0.y` to reuse a topic.
 

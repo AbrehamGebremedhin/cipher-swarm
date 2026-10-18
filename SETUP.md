@@ -6,7 +6,7 @@ Goal: from clone to a full swarm run in about 10 minutes, with no API keys and n
 
 - Python 3.11 or newer (developed on 3.13). Check: `python3 --version`
 - Git
-- Nothing to `pip install`. The code uses only the standard library. The one exception is Hedera: `hiero_sdk_python`, needed only if you use `--ledger hedera:testnet`.
+- Nothing to install. The code uses only the standard library. The one exception is Hedera: `hiero_sdk_python`, needed only if you use `--ledger hedera:testnet`.
 - Windows: use WSL2, or replace `python3` with `python` and `export` with `set`. Examples below are for Linux/macOS.
 
 ## 2. Get the code
@@ -137,5 +137,5 @@ Fees, leverage, limits and the coin list in `cipher_swarm/rules.py` are placehol
 | `Ran 226 tests` fails at import | Python older than 3.11 |
 | Binance 403 / 451 in preflight | Region block. Build the snapshot elsewhere and copy it |
 | `database is locked` | A previous run is still alive. Check with `status`, then `kill`, or delete the run's `.db` files |
-| Hedera preflight fails on SDK | `pip install hiero_sdk_python` |
+| Hedera preflight fails on SDK | `uv sync` |
 | Many `malformed model output` with DeepSeek | Prompt or format mismatch for that model; see `TESTING.md` stage 4 |

@@ -74,7 +74,7 @@ python3 -m cipher_swarm status --db runs/live/ds.db --run-id ds1
 1. Create a testnet account at portal.hedera.com and note the account ID and the DER-encoded ECDSA private key.
 2. Run:
 ```bash
-pip install hiero_sdk_python
+uv sync
 export HEDERA_OPERATOR_ID=0.0.x HEDERA_OPERATOR_KEY=302e...
 python3 -m cipher_swarm preflight --ledger hedera:testnet                       # SDK, credentials, balance
 SWARM_MOCK='{"latency_s":0}' python3 -m cipher_swarm run --ledger hedera:testnet --db runs/live/hd.db \
