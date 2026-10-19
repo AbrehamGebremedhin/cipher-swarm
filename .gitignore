@@ -8,3 +8,8 @@ brief.json
 .venv/
 runs/
 lab/
+ui/node_modules/
+ui/dist/
+ui/public/data/
+ui/test-results/
+ui/tsconfig.tsbuildinfo

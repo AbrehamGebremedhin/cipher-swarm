@@ -1,0 +1,380 @@
+// End-to-end check of the built UI against a running ui/serve.py, with screenshots.
+//   python ui/serve.py --root runs/ &   then   node ui/scripts/e2e.mjs [--live] [--base URL] [--out DIR]
+// --live also starts a fast mock swarm (python ui/setup.py --demo-live) and watches it from start to finish.
+// Exits non-zero on any failed check or console error.
+import { spawnSync } from "node:child_process";
+import { mkdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { launchOptions, loadPlaywright } from "./pw.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const args = process.argv.slice(2);
+const opt = (k, d) => (args.includes(k) ? args[args.indexOf(k) + 1] : d);
+const BASE = opt("--base", "http://127.0.0.1:8765");
+const OUT = resolve(opt("--out", join(here, "..", "test-results")));
+const LIVE = args.includes("--live");
+mkdirSync(OUT, { recursive: true });
+
+const { chromium } = loadPlaywright();
+const browser = await chromium.launch(launchOptions());
+const results = [];
+const errors = [];
+const check = (name, ok, detail = "") => {
+  results.push({ name, ok, detail });
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${detail})` : ""}`);
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function newPage(width = 1440, height = 900) {
+  const page = await browser.newPage({ viewport: { width, height } });
+  page.on("console", (m) => m.type() === "error" && errors.push(`${page.url()}: ${m.text()}`));
+  page.on("pageerror", (e) => errors.push(`${page.url()}: ${e}`));
+  return page;
+}
+const shot = (page, name) => page.screenshot({ path: join(OUT, `${name}.png`) });
+async function scrub(page, frac) {
+  const box = await page.locator(".scrubber").boundingBox();
+  await page.mouse.click(box.x + Math.max(1, Math.min(box.width - 1, box.width * frac)), box.y + box.height / 2);
+  await sleep(350);
+}
+
+const runs = await (await fetch(`${BASE}/api/runs`)).json();
+const done = runs.runs.find((r) => r.status === "done");
+check("server lists runs", runs.runs.length > 0, `${runs.runs.length} runs`);
+if (!done) {
+  console.error("no finished run to replay");
+  process.exit(1);
+}
+const runUrl = `${BASE}/#/run/${encodeURIComponent(done.db)}/${encodeURIComponent(done.run_id)}`;
+
+// ---------------------------------------------------------------- History
+{
+  const page = await newPage(1440, 1600);
+  await page.goto(`${BASE}/#/history`);
+  await page.waitForSelector("table.runs tbody tr a");
+  check("history shows the run table", (await page.locator("table.runs tbody tr").count()) === runs.runs.length);
+  if (runs.scoreboards.length) {
+    await page.waitForSelector(".verdict", { timeout: 15000 });
+    check("calibration verdicts render from the scoreboard", (await page.locator(".verdict").count()) > 0);
+  }
+  await shot(page, "01-history");
+  await page.close();
+}
+
+// ---------------------------------------------------------------- Swarm stage (3D)
+{
+  const p = await newPage();
+  await p.goto(runUrl);
+  await p.waitForSelector(".runbar");
+  check("Swarm is the default view", (await p.locator("#tab-swarm").getAttribute("aria-selected")) === "true");
+  await p.waitForFunction(() => window.__swarm && window.__swarmScene, null, { timeout: 30000 });
+  check("3D stage starts (WebGL)", (await p.locator(".swarm-gl").count()) === 1);
+  check("story mode by default", await p.evaluate(() => window.__swarm.timebaseMode === "story"));
+  const at = (kind, nth, frac) =>
+    p.evaluate(([kind, nth, frac]) => {
+      const s = window.__swarm;
+      const d = s.director;
+      const idx = d.kind.map((k, i) => (k === kind ? i : -1)).filter((i) => i >= 0);
+      const i = idx[Math.min(nth, idx.length - 1)];
+      if (i === undefined) return false;
+      s.clock.pause();
+      s.clock.scrub(d.start[i] + d.dur[i] * frac);
+      return true;
+    }, [kind, nth, frac]);
+  const labelText = (sel) => p.evaluate((sel) => [...document.querySelectorAll(sel)].filter((e) => e.closest("[style*='display: none']") === null && e.offsetParent !== null).map((e) => e.textContent).join(" | "), sel);
+  if (await at("verify", 30, 0.3)) {
+    await sleep(700);
+    const t = await labelText(".l3d.chip");
+    check("verify beat sets the researcher's value against the recompute", t.includes("researcher") && t.includes("recomputed"), t.slice(0, 90));
+    await shot(p, "80-swarm-verify");
+  }
+  if (await at("refute", 3, 0.65)) {
+    await sleep(700);
+    const t = await labelText(".l3d.bad");
+    const nar = await p.locator(".narration li").first().innerText();
+    check("refute beat shows the reason and the narration says so", t.includes("✗") && nar.includes("refutes"), `${t.slice(0, 50)} / ${nar.slice(0, 60)}`);
+    await shot(p, "81-swarm-refute");
+  }
+  if (await at("anchor", 0, 0.45)) {
+    await sleep(700);
+    await shot(p, "82-swarm-anchor-fold");
+    await at("anchor", 0, 0.92);
+    await sleep(700);
+    const t = await labelText(".l3d.value");
+    check("anchor beat posts the root to the ledger (topic and message #)", /message #\d+/.test(t), t.slice(0, 90));
+    await shot(p, "83-swarm-anchor-posted");
+  }
+  // real time keeps the playhead on the same event
+  const before = await p.evaluate(() => window.__swarm.clock.index);
+  await p.click(".transport button:has-text('Real time')");
+  const after = await p.evaluate(() => ({ i: window.__swarm.clock.index, mode: window.__swarm.timebaseMode }));
+  check("switching to real time keeps the event", after.mode === "real" && after.i === before, `${before} -> ${after.i}`);
+  await p.click(".transport button:has-text('Story')");
+  // clicking a station opens that worker's drawer (real mouse, through the 3D picking)
+  const pos = await p.evaluate(() => window.__swarmScene.screenOf({ worker: 0 }));
+  if (pos) {
+    await p.mouse.click(pos.x, pos.y);
+    await sleep(500);
+    check("clicking a station in 3D opens the worker drawer", (await p.locator(".drawer .tiles").count()) === 1);
+    await p.click(".dr-close");
+  }
+  // let adaptive resolution settle, then measure the scene's own frames and its JavaScript cost
+  const perf = await p.evaluate(async () => {
+    const s = window.__swarm;
+    const m = window.__swarmScene;
+    s.clock.scrub(s.timebase.duration * 0.3);
+    s.clock.play();
+    await new Promise((r) => setTimeout(r, 6000));
+    const f0 = m.stats.frames;
+    const t0 = performance.now();
+    await new Promise((r) => setTimeout(r, 3000));
+    s.clock.pause();
+    return { fps: ((m.stats.frames - f0) * 1000) / (performance.now() - t0), js: m.stats.jsMs, ratio: m.stats.pixelRatio };
+  });
+  check("3D scene JavaScript stays cheap per frame", perf.js < 8, `${perf.js.toFixed(1)} ms/frame`);
+  check("3D stage frame rate after adaptive resolution (software WebGL here; a GPU is faster)", perf.fps >= 10, `${perf.fps.toFixed(0)} fps at pixel ratio ${perf.ratio.toFixed(2)}`);
+  await shot(p, "84-swarm-playing");
+  await p.close();
+}
+
+// ---------------------------------------------------------------- Replay: every view at 0/25/60/100%
+const page = await newPage();
+await page.goto(runUrl);
+await page.waitForSelector(".runbar");
+await page.click("#tab-dag");
+for (const [tab, name] of [["dag", "dag"], ["lanes", "workers"], ["ledger", "ledger"], ["forecast", "forecasts"]]) {
+  await page.click(`#tab-${tab}`);
+  for (const f of [0, 0.25, 0.6, 1]) {
+    await scrub(page, f);
+    await shot(page, `10-${name}-${String(Math.round(f * 100)).padStart(3, "0")}`);
+  }
+}
+const evAtEnd = Number((await page.locator(".stat-value").nth(4).innerText()).replace(/[^\d]/g, ""));
+check("playhead at 100% shows every event", evAtEnd === done.events, `${evAtEnd} of ${done.events}`);
+
+// chain verified in the browser
+await page.waitForSelector(".chain-status.good", { timeout: 20000 });
+check("chain status: every hash recomputed in the browser", true);
+
+// task drawer from the event feed
+await page.click("#tab-dag");
+await page.locator(".tick-row").first().click();
+await page.waitForSelector(".drawer .dr-head h3");
+check("feed row opens the task drawer", (await page.locator(".drawer .dr-head").innerText()).length > 0);
+const researchLink = page.locator(".drawer .task-link", { hasText: "Researcher" }).first();
+if (await researchLink.count()) await researchLink.click();
+await sleep(600);
+await shot(page, "20-drawer-task");
+await page.click(".dr-close");
+
+// worker drawer
+await page.click("#tab-lanes");
+await page.locator(".lane-label").first().click();
+await page.waitForSelector(".drawer .tiles");
+check("lane label opens the worker drawer", true);
+await shot(page, "21-drawer-worker");
+await page.click(".dr-close");
+
+// ledger: verify, then tamper inside an anchored range
+await page.click("#tab-ledger");
+await scrub(page, 1);
+await page.click("button:has-text('Verify chain')");
+await page.waitForSelector(".verify-status .pill.good", { timeout: 30000 });
+check("Verify: hashes, links and anchored roots intact", (await page.locator(".verify-status .pill.good").innerText()).includes("intact"));
+await shot(page, "30-ledger-verified");
+const blocks = page.locator(".block");
+await blocks.nth(Math.max(0, (await blocks.count()) - 5)).click();
+await page.click(".dr-close");
+await page.click("button:has-text('edit + re-hash')");
+await page.waitForSelector(".verify-status .pill.bad", { timeout: 30000 });
+const tamperMsg = await page.locator(".verify-status .pill.bad").innerText();
+check("Tamper (re-hash) inside an anchor is detected", /broken link|root/.test(tamperMsg), tamperMsg.slice(0, 90));
+await shot(page, "31-ledger-tampered");
+await page.click("button:has-text('Undo tamper')");
+await page.waitForSelector(".verify-status .pill.good", { timeout: 30000 });
+
+// anchor strip: every drawn label sits inside its own segment and none overlap, at a few playhead points
+{
+  let worst = "";
+  for (const f of [0.5, 0.92, 1]) {
+    await scrub(page, f);
+    await sleep(300);
+    const bad = await page.evaluate(() => {
+      const spans = [...document.querySelectorAll(".anchor-strip span")].map((s) => ({ r: s.getBoundingClientRect(), p: s.parentElement.getBoundingClientRect(), t: s.textContent }));
+      for (const x of spans) if (x.r.left < x.p.left - 1 || x.r.right > x.p.right + 1) return `"${x.t}" spills out of its segment`;
+      for (let i = 0; i < spans.length; i++)
+        for (let j = i + 1; j < spans.length; j++) if (spans[i].r.right > spans[j].r.left && spans[j].r.right > spans[i].r.left) return `"${spans[i].t}" overlaps "${spans[j].t}"`;
+      return "";
+    });
+    if (bad) worst = `at ${f * 100}%: ${bad}`;
+  }
+  check("ledger anchor-strip labels never overlap or spill", !worst, worst);
+}
+
+// forecast detail
+if (done.forecast) {
+  await page.click("#tab-forecast");
+  await page.locator("button.fc-cell").nth(5).click();
+  await page.waitForSelector(".fc-detail");
+  await sleep(900);
+  check("forecast pool recomputes the recorded p_final", (await page.locator(".fc-detail .pill.good").last().innerText()).includes("equals"));
+  await shot(page, "40-forecast");
+}
+
+// final report
+await page.click("button:has-text('Final report')");
+await page.waitForSelector(".report .rp-section");
+await sleep(500);
+const matched = await page.locator(".report .pill.good:has-text('matches the anchored digest')").count();
+check("final report: digests match the final anchor", matched >= 3, `${matched} matched`);
+await shot(page, "50-report");
+await page.keyboard.press("Escape");
+
+// the feed toggle hides the event feed and the choice survives a reload
+{
+  await sleep(300);
+  const had = (await page.locator(".ticker").count()) === 1;
+  await page.click(".feed-toggle");
+  const hidden = (await page.locator(".ticker").count()) === 0;
+  await page.reload();
+  await page.waitForSelector(".tabrow");
+  await sleep(800);
+  const stillHidden = (await page.locator(".ticker").count()) === 0;
+  await page.click(".feed-toggle");
+  const back = (await page.locator(".ticker").count()) === 1;
+  check("feed toggle hides the feed and is remembered across a reload", had && hidden && stillHidden && back, `${had}/${hidden}/${stillHidden}/${back}`);
+}
+
+// frame rate while the DAG plays
+await page.click("#tab-dag");
+await scrub(page, 0);
+const fps = await page.evaluate(async () => {
+  document.querySelector(".transport .btn.icon").click();
+  let n = 0;
+  const t0 = performance.now();
+  await new Promise((res) => {
+    const f = () => {
+      n++;
+      if (performance.now() - t0 < 3000) requestAnimationFrame(f);
+      else res();
+    };
+    requestAnimationFrame(f);
+  });
+  return (n * 1000) / (performance.now() - t0);
+});
+check("DAG playback frame rate (headless)", fps > 30, `${fps.toFixed(0)} fps`);
+await page.close();
+
+// ---------------------------------------------------------------- Worker joins out of order
+// In a live run w1 can start after w2; its arrival changes every worker's rank, and stations must follow
+// (colors and arc slots are by rank). Simulated here by a delta that adds "w0", which ranks first.
+{
+  const p = await newPage();
+  await p.goto(runUrl);
+  await p.waitForFunction(() => window.__swarmScene && document.querySelectorAll(".l3d.station").length > 0, null, { timeout: 30000 });
+  const clash = await p.evaluate(async () => {
+    const m = window.__swarm.model;
+    m.apply({ new_kinds: [], new_workers: ["w0"], tasks: [], events: { seq: [], ts: [], task: [], worker: [], kind: [], data: [], prev: [], h: [] }, anchors: [], digests: {}, state: m.state });
+    await new Promise((r) => setTimeout(r, 800));
+    const SLOTS = ["--w1", "--w2", "--w3", "--w4", "--w5", "--w6", "--w8"];
+    const num = (w) => parseInt(/(\d+)$/.exec(w)?.[1] ?? "0", 10);
+    const work = m.workers.filter((w) => !w.startsWith("anchor")).sort((a, b) => num(a) - num(b));
+    const tok = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim().toLowerCase();
+    const bad = [];
+    for (const st of document.querySelectorAll(".l3d.station")) {
+      const name = st.querySelector(".st-name").textContent.trim();
+      const want = tok(name.startsWith("anchor") ? "--w7" : SLOTS[work.indexOf(name)]);
+      const got = st.style.getPropertyValue("--c").trim().toLowerCase();
+      if (want !== got) bad.push(`${name} ${got} (want ${want})`);
+    }
+    return bad.join("; ");
+  });
+  check("stations recolor when a worker joins out of order (live)", !clash, clash);
+  await p.close();
+}
+
+// ---------------------------------------------------------------- Tab row at tight widths
+// each view's controls share the tab row; none may spill out of it or sit under another control
+{
+  let worst = "";
+  for (const w of [390, 900, 1024]) {
+    const p = await newPage(w, 800);
+    await p.goto(runUrl);
+    await p.waitForSelector(".tabrow");
+    for (const tab of ["swarm", "dag", "lanes", "ledger", "forecast"]) {
+      await p.click(`#tab-${tab}`);
+      await sleep(400);
+      const bad = await p.evaluate(() => {
+        const row = document.querySelector(".tabrow").getBoundingClientRect();
+        const ctl = [...document.querySelectorAll(".tabrow button, .tabrow select")].map((e) => ({ e, r: e.getBoundingClientRect(), t: (e.getAttribute("aria-label") || e.textContent).trim() })).filter((c) => c.r.width > 0);
+        for (const c of ctl) if (c.r.left < row.left - 1 || c.r.right > row.right + 1 || c.r.bottom > row.bottom + 1) return `"${c.t}" spills out of the tab row`;
+        for (let i = 0; i < ctl.length; i++)
+          for (let j = i + 1; j < ctl.length; j++) {
+            const a = ctl[i].r, b = ctl[j].r;
+            if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1 && !ctl[i].e.contains(ctl[j].e)) return `"${ctl[i].t}" overlaps "${ctl[j].t}"`;
+          }
+        return "";
+      });
+      if (bad && !worst) worst = `${w}px ${tab}: ${bad}`;
+    }
+    await p.close();
+  }
+  check("view controls fit the tab row at 390, 900 and 1024px", !worst, worst);
+}
+
+// ---------------------------------------------------------------- Narrow screens
+{
+  const p = await newPage(390, 844);
+  for (const [url, name] of [[`${BASE}/#/history`, "60-mobile-history"], [runUrl, "61-mobile-run"]]) {
+    await p.goto(url);
+    await sleep(1500);
+    const over = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    check(`no horizontal page scroll at 390px (${name.slice(3)})`, over <= 0, `${over}px`);
+    await shot(p, name);
+  }
+  await p.close();
+}
+
+// ---------------------------------------------------------------- Live
+if (LIVE) {
+  const r = spawnSync(process.platform === "win32" ? "python" : "python3", [join(here, "..", "setup.py"), "--demo-live", "--demo-latency", "0.12"], { encoding: "utf8" });
+  check("demo live run started", r.status === 0, (r.stdout || r.stderr).trim().split("\n").pop());
+  const p = await newPage();
+  await p.goto(`${BASE}/#/live`);
+  await p.waitForSelector(".runbar .mode.live", { timeout: 30000 });
+  check("Live auto-attaches to the running swarm", true);
+  await p.waitForFunction(() => window.__swarm && window.__swarmScene, null, { timeout: 30000 });
+  check("live opens on the 3D stage in story mode, chasing the head", await p.evaluate(() => window.__swarm.timebaseMode === "story" && window.__swarm.clock.chase));
+  await sleep(4000);
+  const lag = await p.evaluate(() => window.__swarm.clock.backlog());
+  check("live story mode reports its lag", lag === 0 || (await p.locator(".behind").count()) === 1 || lag <= 5, `${lag} events behind`);
+  await shot(p, "73-live-swarm");
+  const seqOf = async () => Number((await p.locator(".ticker-head .num").innerText()).match(/seq (\d+)/)?.[1] ?? 0);
+  const a = await seqOf();
+  await sleep(3000);
+  const b = await seqOf();
+  check("live event feed advances", b > a, `${a} -> ${b}`);
+  await p.click("#tab-dag");
+  await sleep(1500);
+  await shot(p, "70-live-dag");
+  await p.click("#tab-lanes");
+  await sleep(1500);
+  await shot(p, "71-live-workers");
+  await p.click("#tab-dag");
+  await p.waitForSelector(".runbar .mode.good", { timeout: 240000 });
+  check("live run finishes and the stream ends", true);
+  await p.waitForSelector(".chain-status.good", { timeout: 30000 });
+  check("live chain verified to the last event", true);
+  await shot(p, "72-live-finished");
+  const after = await (await fetch(`${BASE}/api/runs`)).json();
+  const liveRun = after.runs.filter((x) => x.db.startsWith("ui-live/")).sort((x, y) => y.created - x.created)[0];
+  check("finished live run is listed as done in History", liveRun?.status === "done", liveRun?.status);
+  await p.close();
+}
+
+await browser.close();
+check("no console errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+const failed = results.filter((x) => !x.ok);
+console.log(`\n${results.length - failed.length}/${results.length} checks passed; screenshots in ${OUT}`);
+process.exit(failed.length ? 1 : 0);

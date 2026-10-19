@@ -375,6 +375,17 @@ The parse and join layer is tested against API-shaped fixtures (`tests/test_live
 - Some Hyperliquid coin names differ from Binance symbols; map them in `live.HL_COIN_OVERRIDES`.
 - Only trading-universe symbols are exported. Training-only symbols never enter a snapshot.
 
+## UI
+
+`ui/` is a mission-control view of the swarm. Its **Swarm** stage animates the run in 3D: workers claim tasks, models think, tools run, verifiers recompute or refute, blocks land on the hash chain, and anchors fold into Merkle trees that post to the ledger. **Live** attaches to a running swarm and shows this, plus its task graph, worker lanes, hash chain and forecasts, as events arrive. **History** replays any finished run through the same views and adds a cross-run forecast calibration panel. The server opens every database read-only. The browser recomputes each event hash and Merkle root itself, and checks each report's digest against the final anchor.
+
+```bash
+python ui/setup.py --serve      # install, test, build, serve http://127.0.0.1:8765 (Python 3.11+, Node 18+)
+python ui/setup.py --demo-live  # a slowed mock swarm to watch, no keys
+```
+
+See [ui/README.md](ui/README.md).
+
 ## Not done
 
 - `DeepSeekLLM` is written but never run (no network in the build sandbox). Default model `deepseek-flash` (override with `SWARM_DEEPSEEK_MODEL`); `preflight --llm deepseek` checks it exists for your key.
@@ -383,5 +394,5 @@ The parse and join layer is tested against API-shaped fixtures (`tests/test_live
 - The sceptic covers only the carry selection rule. There are no event flags from announcements or token unlocks (these need a quote-checking verifier).
 - No paper-trading harness yet to compare allocation proposals against the kernel's own sizing over time. That's the step that would show whether any of this is worth more than the kernel's defaults.
 - Stress is a fixed set of shocks plus a Monte Carlo (filtered historical simulation) topic; there are no margin top-ups and no cross-venue failure modelling.
-- No UI. The `events` table is the feed for one: every claim, retry, tool call, LLM call, kill and completion is a timestamped, hash-chained row with worker and task id, and the anchors table links rows to Hedera messages.
+- The UI (`ui/`) only watches: it cannot start or kill runs, and since prompts are not recorded it shows model responses only.
 - The eval harness runs without the ledger; the defense round is covered by `tests/test_e2e_defense.py`.
