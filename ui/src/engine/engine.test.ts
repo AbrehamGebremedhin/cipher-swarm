@@ -236,3 +236,22 @@ describe("Clock", () => {
     expect(n).toBe(2);
   });
 });
+
+describe("forecast aggregation matches cipher_swarm", async () => {
+  const { aggregate } = await import("./forecast");
+  const dir = join(here, "..", "..", "public", "data", "runs");
+  it.skipIf(!existsSync(dir))("recomputes every exported p_final", () => {
+    for (const d of readdirSync(dir)) {
+      const fc = JSON.parse(readFileSync(join(dir, d, "forecasts.json"), "utf8"));
+      expect(fc.forecasts.length).toBeGreaterThan(0);
+      for (const f of fc.forecasts) {
+        const a = aggregate(f.members.map((m: { p: number }) => m.p), f.weights, fc.extremize);
+        expect(Math.abs(a.p - f.p_final)).toBeLessThan(5e-7); // p_final is rounded to 6 places
+      }
+    }
+  });
+  it("weights shift the result toward the heavier member", () => {
+    expect(aggregate([0.9, 0.5], [1, 1]).p).toBeCloseTo(0.75, 2);
+    expect(aggregate([0.9, 0.5], [3, 1]).p).toBeGreaterThan(aggregate([0.9, 0.5], [1, 1]).p);
+  });
+});
