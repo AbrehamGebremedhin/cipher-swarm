@@ -8,6 +8,7 @@ import type { RunModel } from "../engine/indexes";
 import type { Anchor } from "../engine/types";
 import { checkChain, eventHashOf, merkleLevels, merkleProof, proofIndexes, rootFromProof, type ChainSource, type Problem } from "../engine/verify";
 import { useSize } from "../hooks";
+import { Key, Legend, ViewToolbar } from "../components/ViewToolbar";
 
 const BW = 150; // block width
 const GAP = 26; // link width
@@ -368,29 +369,40 @@ export function Ledger({ session, index, selected, select }: ViewProps) {
 
   return (
     <div className="ledger">
-      <div className="view-toolbar">
-        <button className="btn primary" onClick={() => void runVerify("off")} disabled={v.running || index < 0}>
+      <ViewToolbar>
+        <button className="btn primary small" onClick={() => void runVerify("off")} disabled={v.running || index < 0}>
           {v.running && v.tamper === "off" ? `Verifying ${fmtNum(v.progress)}/${fmtNum(index + 1)}…` : "Verify chain"}
         </button>
         <div className="seg" role="group" aria-label="Tamper demo">
-          <button onClick={() => void runVerify("edit")} disabled={v.running || focusI < 0} title="Change one event's data in memory, keep its stored hash">
-            Tamper: edit event
+          <button onClick={() => void runVerify("edit")} disabled={v.running || focusI < 0} title="Change the focused event's data in memory, keep its stored hash">
+            Tamper: edit
           </button>
-          <button onClick={() => void runVerify("rehash")} disabled={v.running || focusI < 0} title="Change one event and recompute its hash to cover the edit">
-            Tamper: edit + re-hash
+          <button onClick={() => void runVerify("rehash")} disabled={v.running || focusI < 0} title="Change the focused event and recompute its hash to cover the edit">
+            Edit + re-hash
           </button>
         </div>
         {pick !== null && (
-          <button className="btn small" onClick={() => setPick(null)} title="Focus the newest event at the playhead again">
+          <button className="btn small ghost" onClick={() => setPick(null)} title="Focus the newest event at the playhead again">
             Follow playhead
           </button>
         )}
-        <span role="status" className="verify-status small">
+        <Legend label="Ledger legend">
+          <div className="kicker">Blocks</div>
+          <p className="small dim">Each block is one event. Its hash covers its content and the previous block's hash (prev), so editing any block breaks the chain from there on.</p>
+          <Key glyph={<span className="ok-mark">✓</span>}>recomputed in this browser and intact</Key>
+          <Key glyph={<span className="bad-mark">✕</span>}>does not match its hash or link</Key>
+          <div className="kicker">Anchors</div>
+          <p className="small dim">An anchor commits a range of blocks to the ledger as one Merkle root. Pick a block inside a range to see its proof path to that root.</p>
+        </Legend>
+      </ViewToolbar>
+      <div className="ledger-body">
+        <div className="verify-line">
+          <span role="status" className="verify-status small">
           {v.problems === null ? (
             v.running ? (
               <span className="muted">recomputing SHA-256 in this browser…</span>
             ) : (
-              <span className="muted">Each block is one event; prev links it to the block before. Verify recomputes all of them here.</span>
+              <span className="muted">Verify recomputes every hash, link and anchored root in this browser.</span>
             )
           ) : v.problems.length === 0 && anchorsOk ? (
             <span className="pill good">
@@ -408,8 +420,7 @@ export function Ledger({ session, index, selected, select }: ViewProps) {
             </button>
           )}
         </span>
-      </div>
-      <div className="ledger-body">
+        </div>
         <AnchorStrip m={m} index={index} focusI={focusI} selectedAnchor={anchor?.anchor_no ?? -1} onAnchor={(no) => setAnchorNo(no)} />
         <Blocks
           m={m}

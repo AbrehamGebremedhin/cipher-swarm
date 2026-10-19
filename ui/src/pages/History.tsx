@@ -43,7 +43,7 @@ export function History({ source }: { source: Source }) {
             <div className="kicker">History</div>
             <h2 id="h-runs">Runs</h2>
             <p className="muted small">
-              Every swarm database under <span className="mono">{data?.root ?? "…"}</span>. Open one to replay it through the same views as Live.
+              Every swarm database under <span className="mono">{data?.root ?? "…"}</span>, opened read-only. Open a run to replay it.
             </p>
           </div>
           <div className="row">

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ViewProps } from "../components/RunView";
+import { Key, Legend, ViewToolbar } from "../components/ViewToolbar";
 import { kindClass } from "../components/Ticker";
 import { reducedMotion } from "../engine/colors";
 import type { BeatKind } from "../engine/director";
@@ -99,48 +100,32 @@ export function SwarmView(props: ViewProps) {
 
   return (
     <div className="swarm">
-      <div className="view-toolbar">
-        <div className="seg" role="group" aria-label="Camera">
-          <button onClick={() => mgr.current?.resetView()} disabled={state !== "ready"}>
-            Reset view
-          </button>
-          <button
-            aria-pressed={orbit}
-            onClick={() => {
-              mgr.current?.setAutoRotate(!orbit);
-              setOrbit(!orbit);
-            }}
-            disabled={state !== "ready" || reducedMotion()}
-          >
-            Auto-orbit
-          </button>
-        </div>
-        <span className="small muted hover-line" aria-live="off">
-          {hover ?? "Drag to orbit, scroll to zoom, click a cube, station or block for details."}
-        </span>
-        <div className="legend">
-          <span className="legend-item">
-            <i className="g g-pending" aria-hidden="true" />
-            task waiting
-          </span>
-          <span className="legend-item">
-            <i className="g g-claimed" aria-hidden="true" />
-            at a worker
-          </span>
-          <span className="legend-item">
-            <i className="g g-done" aria-hidden="true" />
-            done
-          </span>
-          <span className="legend-item">
-            <i className="g g-dead" aria-hidden="true" />
-            refuted / dead
-          </span>
-          <span className="legend-item">
-            <i className="g" style={{ background: "var(--w7)" }} aria-hidden="true" />
-            anchored block
-          </span>
-        </div>
-      </div>
+      <ViewToolbar>
+        <button className="btn small ghost" onClick={() => mgr.current?.resetView()} disabled={state !== "ready"} title="Back to the starting camera">
+          Reset view
+        </button>
+        <button
+          className={`btn small ghost toggle ${orbit ? "on" : ""}`}
+          aria-pressed={orbit}
+          onClick={() => {
+            mgr.current?.setAutoRotate(!orbit);
+            setOrbit(!orbit);
+          }}
+          disabled={state !== "ready" || reducedMotion()}
+        >
+          Auto-orbit
+        </button>
+        <Legend label="Swarm legend">
+          <div className="kicker">The stage</div>
+          <Key glyph={<i className="g g-pending" />}>task waiting in the pool</Key>
+          <Key glyph={<i className="g g-claimed" />}>task at a worker (worker's color)</Key>
+          <Key glyph={<i className="g g-done" />}>done</Key>
+          <Key glyph={<i className="g g-dead" />}>refuted or failed</Key>
+          <Key glyph={<i className="g" style={{ background: "var(--w7)" }} />}>block on the chain, violet once anchored</Key>
+          <div className="kicker">Controls</div>
+          <p className="small dim">Drag to orbit, scroll to zoom, right-drag to pan. Click a cube, station or block for its details.</p>
+        </Legend>
+      </ViewToolbar>
       <div className="swarm-stage" ref={stage}>
         {state === "loading" && <div className="empty"><p className="muted">Loading the 3D stage…</p></div>}
         {(state === "nogl" || state === "error") && (
@@ -160,6 +145,7 @@ export function SwarmView(props: ViewProps) {
           </div>
         )}
         <Narration props={props} />
+        {hover && <div className="hover-tag" aria-hidden="true">{hover}</div>}
       </div>
     </div>
   );

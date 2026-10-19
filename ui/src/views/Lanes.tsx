@@ -5,6 +5,7 @@ import { reducedMotion, token, withAlpha, workerColors, workerVars } from "../en
 import { fmtClock, fmtDuration, roleLabel, taskLabel } from "../engine/format";
 import type { Outcome, Segment } from "../engine/indexes";
 import { prepCanvas, useSize } from "../hooks";
+import { Key, Legend, ViewToolbar } from "../components/ViewToolbar";
 
 const GUTTER = 168;
 const AXIS = 26;
@@ -200,42 +201,25 @@ export function Lanes({ session, index, selected, select }: ViewProps) {
 
   return (
     <div className="lanes">
-      <div className="view-toolbar">
+      <ViewToolbar>
         <div className="seg" role="group" aria-label="Time range">
           <button aria-pressed={domain === "all"} onClick={() => setDomain("all")}>
             Whole run
           </button>
           <button aria-pressed={domain === "recent"} onClick={() => setDomain("recent")}>
-            Recent {fmtDuration(recentSpan)}
+            Last {fmtDuration(recentSpan)}
           </button>
         </div>
-        <div className="legend">
-          <span className="legend-item">
-            <i className="g" style={{ background: "var(--w1)", width: 18, height: 8 }} aria-hidden="true" />
-            attempt (worker color)
-          </span>
-          <span className="legend-item">
-            <i className="g g-retry" aria-hidden="true" />
-            failed, retried
-          </span>
-          <span className="legend-item">
-            <i className="g g-expired" aria-hidden="true" />
-            lease expired
-          </span>
-          <span className="legend-item">
-            <i className="g g-dead" aria-hidden="true" />
-            dead
-          </span>
-          <span className="legend-item">
-            <i className="g" style={{ width: 1, height: 8, background: "var(--text-2)" }} aria-hidden="true" />
-            model call
-          </span>
-          <span className="legend-item">
-            <i className="g" style={{ width: 3, height: 3, background: "var(--text-2)" }} aria-hidden="true" />
-            tool call
-          </span>
-        </div>
-      </div>
+        <Legend label="Workers legend">
+          <div className="kicker">Each lane is one worker</div>
+          <Key glyph={<i className="g" style={{ background: "var(--w1)", width: 18, height: 8 }} />}>one attempt at a task, in the worker's color</Key>
+          <Key glyph={<i className="g g-retry" />}>attempt failed, task will be retried</Key>
+          <Key glyph={<i className="g g-expired" />}>lease expired: the worker was lost mid-task</Key>
+          <Key glyph={<i className="g g-dead" />}>attempt failed for good</Key>
+          <Key glyph={<i className="g" style={{ width: 1, height: 9, background: "var(--text-2)" }} />}>model call (above the bar)</Key>
+          <Key glyph={<i className="g" style={{ width: 3, height: 3, background: "var(--text-2)" }} />}>tool call (below the bar)</Key>
+        </Legend>
+      </ViewToolbar>
       <div className="view-canvas" ref={box}>
         <canvas
           ref={canvas}

@@ -5,6 +5,7 @@ import { NODE, PITCH, ROW, layoutDag, type Layout } from "../engine/dagLayout";
 import { fmtDuration, roleLabel, taskLabel } from "../engine/format";
 import type { RunModel, Transition, View } from "../engine/indexes";
 import { prepCanvas, useSize } from "../hooks";
+import { Key, Legend, ViewToolbar } from "../components/ViewToolbar";
 
 interface Xform {
   s: number;
@@ -65,24 +66,26 @@ function glyph(ctx: CanvasRenderingContext2D, v: View, x: number, y: number, r: 
   }
 }
 
-function Legend() {
+function DagLegend() {
   const items: [View, string][] = [
-    ["pending", "pending"],
-    ["claimed", "running (worker color)"],
+    ["pending", "waiting for its dependencies"],
+    ["claimed", "running (in its worker's color, pulsing)"],
     ["done", "done"],
-    ["retry", "retry"],
-    ["dead", "dead"],
-    ["skipped", "skipped"],
+    ["retry", "failed, will retry"],
+    ["dead", "failed for good"],
+    ["skipped", "skipped: a dependency died"],
   ];
   return (
-    <div className="legend" aria-label="Legend">
+    <Legend label="Task graph legend">
+      <div className="kicker">Task state</div>
       {items.map(([v, label]) => (
-        <span key={v} className="legend-item">
-          <i className={`g g-${v}`} aria-hidden="true" />
+        <Key key={v} glyph={<i className={`g g-${v}`} />}>
           {label}
-        </span>
+        </Key>
       ))}
-    </div>
+      <div className="kicker">Reading it</div>
+      <p className="small dim">Columns are the swarm's stages left to right, rows are symbols. Lines are dependencies: hover a task to trace what it needs and what it feeds. Scroll to zoom, drag to pan.</p>
+    </Legend>
   );
 }
 
@@ -428,7 +431,7 @@ export function Dag({ session, index, selected, select }: ViewProps) {
 
   return (
     <div className="dag">
-      <div className="view-toolbar">
+      <ViewToolbar>
         <div className="seg" role="group" aria-label="DAG mode">
           <button aria-pressed={mode === "nodes"} onClick={() => setMode("nodes")}>
             Tasks
@@ -450,8 +453,8 @@ export function Dag({ session, index, selected, select }: ViewProps) {
             </button>
           </div>
         )}
-        <Legend />
-      </div>
+        <DagLegend />
+      </ViewToolbar>
       <div className="view-canvas" ref={box}>
       {mode === "stages" ? (
         <StageTable m={m} layout={layout} index={index} />

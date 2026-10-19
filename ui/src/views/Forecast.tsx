@@ -1,6 +1,7 @@
 import { motion } from "framer-motion";
 import { useEffect, useMemo, useState } from "react";
 import type { ViewProps } from "../components/RunView";
+import { Key, Legend, ViewToolbar } from "../components/ViewToolbar";
 import { reducedMotion } from "../engine/colors";
 import { aggregate, logit, seqColor } from "../engine/forecast";
 import { fmtDate, fmtP } from "../engine/format";
@@ -214,26 +215,19 @@ export function ForecastView(props: ViewProps) {
 
   return (
     <div className="forecast">
-      <div className="view-toolbar">
-        <span className="small dim">
-          <span className="num strong">{shown}</span> of {taskOf.size || "…"} forecasts made at the playhead
-          {data?.routing && ` · ${data.routing.asked_ai} sent to AI forecasters`}
+      <ViewToolbar>
+        <span className="small dim tb-note">
+          <span className="num strong">{shown}</span>/{taskOf.size || "…"} made{data?.routing ? ` · ${data.routing.asked_ai} asked AI` : ""}
         </span>
-        <div className="legend">
-          <span className="legend-item">
-            <span className="ramp" aria-hidden="true" /> p(yes) 0 → 100%
-          </span>
-          <span className="legend-item">
-            <i className="g dot-ai" aria-hidden="true" /> asked AI
-          </span>
-          <span className="legend-item">
-            <i className="g y-yes" aria-hidden="true" /> resolved yes
-          </span>
-          <span className="legend-item">
-            <i className="g y-no" aria-hidden="true" /> resolved no
-          </span>
-        </div>
-      </div>
+        <Legend label="Forecasts legend">
+          <div className="kicker">Cells</div>
+          <Key glyph={<span className="ramp" />}>probability the answer is yes, 0 to 100%</Key>
+          <Key glyph={<i className="g dot-ai" />}>an uncertain question, so AI forecasters were asked too</Key>
+          <Key glyph={<i className="g y-yes" />}>resolved yes</Key>
+          <Key glyph={<i className="g y-no" />}>resolved no</Key>
+          <p className="small dim">Pick a cell to see how each member's probability pulls the pooled result.</p>
+        </Legend>
+      </ViewToolbar>
       <div className="fc-body">
         <div className="fc-grid-wrap">
           <table className="fc-grid" aria-label="Forecast probability by symbol and question">

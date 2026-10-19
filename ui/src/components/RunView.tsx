@@ -13,6 +13,7 @@ import { SwarmView } from "../views/Swarm";
 import { Drawer } from "./Drawer";
 import { Ticker } from "./Ticker";
 import { Transport } from "./Transport";
+import { ToolbarSlot } from "./ViewToolbar";
 
 export type ViewId = "swarm" | "dag" | "lanes" | "ledger" | "forecast";
 const VIEWS: { id: ViewId; label: string; key: string }[] = [
@@ -41,20 +42,20 @@ export interface ViewProps {
   setView?: (v: ViewId) => void;
 }
 
-function ChainPill({ session }: { session: RunSession }) {
+function ChainStatus({ session }: { session: RunSession }) {
   const m = session.model;
   const v = session.verifier;
   const bad = v.problems.length > 0;
   const done = v.verified >= m.length;
-  const cls = bad ? "bad" : done ? "good" : "info";
-  const label = bad ? `chain broken at seq ${v.problems[0].seq}` : done ? `chain verified · ${fmtNum(v.verified)}` : `verifying ${fmtNum(v.verified)}/${fmtNum(m.length)}`;
+  const cls = bad ? "bad" : done ? "good" : "busy";
+  const label = bad ? `Chain broken at #${v.problems[0].seq}` : done ? "Chain verified" : `Verifying ${fmtNum(v.verified)}/${fmtNum(m.length)}`;
   return (
-    <span className={`pill ${cls}`} role="status" title="Every event hash recomputed in this browser (SHA-256, same encoding as cipher_swarm)">
-      <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
+    <span className={`chain-status ${cls}`} role="status" title={`${fmtNum(v.verified)} event hashes recomputed in this browser (SHA-256, the same encoding as cipher_swarm)`}>
+      <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
         {bad ? (
-          <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+          <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
         ) : (
-          <path d="M3 8.5l3.2 3L13 5" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M3.5 8.5l3 3L12.5 5" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round" strokeLinejoin="round" />
         )}
       </svg>
       {label}
@@ -62,15 +63,27 @@ function ChainPill({ session }: { session: RunSession }) {
   );
 }
 
-function Stat({ label, value, sub, tone }: { label: string; value: string; sub?: string; tone?: string }) {
+function Stat({ label, value, sub, tone, title }: { label: string; value: string; sub?: string; tone?: string; title?: string }) {
   return (
-    <div className={`stat ${tone ?? ""}`}>
-      <div className="stat-label">{label}</div>
-      <div className="stat-value num">
+    <div className={`stat ${tone ?? ""}`} title={title}>
+      <span className="stat-value num">
         {value}
         {sub && <span className="stat-sub">{sub}</span>}
-      </div>
+      </span>
+      <span className="stat-label">{label}</span>
     </div>
+  );
+}
+
+function ModeBadge({ session }: { session: RunSession }) {
+  if (!session.live) return <span className="mode">Replay</span>;
+  if (session.stream === "ended") return <span className="mode good">Finished</span>;
+  if (session.stream === "reconnecting") return <span className="mode warn">Reconnecting</span>;
+  return (
+    <span className="mode live">
+      <span className="dot" />
+      Live
+    </span>
   );
 }
 
@@ -79,58 +92,32 @@ function RunBar({ session, index, onReport }: { session: RunSession; index: numb
   const counts = m.counts(index);
   const visible = m.tasks.length - counts.hidden;
   const tokens = m.tokensAt(index);
-  const stream = session.stream;
-  const modeBadge = session.live ? (
-    stream === "ended" ? (
-      <span className="pill good">
-        <span className="dot" />
-        finished
-      </span>
-    ) : stream === "reconnecting" ? (
-      <span className="pill warn">
-        <span className="dot" />
-        reconnecting
-      </span>
-    ) : (
-      <span className="pill live">
-        <span className="dot" />
-        LIVE
-      </span>
-    )
-  ) : (
-    <span className="pill">
-      <span className="dot" />
-      REPLAY
-    </span>
-  );
+  const failed = counts.dead + counts.skipped;
   const hasReport = m.tasks.some((t) => t.role === "synth" && m.viewAt(m.taskIndex.get(t.id)!, m.length - 1)?.view === "done");
   return (
     <div className="runbar">
       <div className="run-id">
-        {modeBadge}
-        <div>
-          <div className="mono strong">{m.runId}</div>
-          <div className="muted small mono ellipsis" title={m.db}>
-            {session.db}
-          </div>
-        </div>
+        <ModeBadge session={session} />
+        <span className="run-name" title={`${session.db} · ${m.runId}`}>
+          {m.runId}
+        </span>
       </div>
       <div className="stats" aria-label="Run state at the playhead">
-        <Stat label="Tasks done" value={fmtNum(counts.done)} sub={`/${fmtNum(visible)}`} />
-        <Stat label="In flight" value={fmtNum(counts.claimed)} tone={counts.claimed ? "accent" : ""} />
-        <Stat label="Retrying" value={fmtNum(counts.retry)} tone={counts.retry ? "warn" : ""} />
-        <Stat label="Dead · skipped" value={`${counts.dead} · ${counts.skipped}`} tone={counts.dead ? "bad" : ""} />
-        <Stat label="Events" value={fmtNum(index + 1)} />
-        <Stat label="Tokens" value={fmtNum(tokens)} sub={m.state.token_cap ? `/${fmtNum(m.state.token_cap)}` : undefined} />
+        <Stat label="done" value={fmtNum(counts.done)} sub={` / ${fmtNum(visible)}`} />
+        <Stat label="running" value={fmtNum(counts.claimed)} tone={counts.claimed ? "accent" : ""} />
+        <Stat label="retrying" value={fmtNum(counts.retry)} tone={counts.retry ? "warn" : ""} />
+        <Stat label="failed" value={fmtNum(failed)} tone={failed ? "bad" : ""} title={`${counts.dead} dead, ${counts.skipped} skipped because a dependency died`} />
+        <Stat label="events" value={fmtNum(index + 1)} />
+        <Stat label="tokens" value={fmtNum(tokens)} />
       </div>
       <div className="run-actions">
-        <ChainPill session={session} />
+        <ChainStatus session={session} />
         {session.live && session.stream === "ended" && (
-          <a className="btn small" href={href.run(session.db, m.runId)}>
+          <a className="btn small ghost" href={href.run(session.db, m.runId)}>
             Open in History
           </a>
         )}
-        <button className="btn primary" onClick={onReport} disabled={!hasReport} title={hasReport ? "Brief, allocation, defense and anchored digests" : "Appears when the synthesizer finishes"}>
+        <button className="btn small" onClick={onReport} disabled={!hasReport} title={hasReport ? "Brief, allocation, defense and anchored digests" : "Available once the synthesizer finishes"}>
           Final report
         </button>
       </div>
@@ -138,12 +125,32 @@ function RunBar({ session, index, onReport }: { session: RunSession; index: numb
   );
 }
 
+function loadFeed(): boolean {
+  try {
+    const v = localStorage.getItem("swarm-ui:feed");
+    if (v === "0" || v === "1") return v === "1";
+  } catch {
+    /* storage unavailable */
+  }
+  return typeof window === "undefined" || window.innerWidth >= 860;
+}
+
 export function RunView({ session }: { session: RunSession }) {
   useSession(session);
   const [view, setViewState] = useState<ViewId>(loadView);
   const [selected, setSelected] = useState<Selection | null>(null);
   const [report, setReport] = useState(false);
+  const [feed, setFeedState] = useState(loadFeed);
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
   const index = session.clock.index;
+  const setFeed = (on: boolean) => {
+    setFeedState(on);
+    try {
+      localStorage.setItem("swarm-ui:feed", on ? "1" : "0");
+    } catch {
+      /* storage unavailable */
+    }
+  };
 
   const setView = useCallback((v: ViewId) => {
     setViewState(v);
@@ -191,27 +198,42 @@ export function RunView({ session }: { session: RunSession }) {
   // forecasts and anchors are shown in their own views; tasks, workers and events open the drawer
   const drawer = selected && (selected.type === "task" || selected.type === "worker" || selected.type === "event");
 
+  const side = drawer ? "drawer" : feed ? "feed" : "none";
+
   return (
-    <div className={`run ${drawer ? "with-drawer" : ""}`}>
+    <div className={`run side-${side}`}>
       <RunBar session={session} index={index} onReport={() => setReport(true)} />
       <div className="run-body">
         <section className="stage" aria-label="Views">
-          <div className="view-tabs" role="tablist" aria-label="View">
-            {VIEWS.map((v) => (
-              <button key={v.id} role="tab" aria-selected={view === v.id} aria-controls={`view-${v.id}`} id={`tab-${v.id}`} onClick={() => setView(v.id)} title={`${v.label} (${v.key})`}>
-                {v.label}
+          <div className="tabrow">
+            <div className="view-tabs" role="tablist" aria-label="View">
+              {VIEWS.map((v) => (
+                <button key={v.id} role="tab" aria-selected={view === v.id} aria-controls={`view-${v.id}`} id={`tab-${v.id}`} onClick={() => setView(v.id)} title={`${v.label} (${v.key})`}>
+                  {v.label}
+                </button>
+              ))}
+            </div>
+            <div className="tab-tools" ref={setSlot} />
+            {!drawer && (
+              <button className={`btn small ghost toggle feed-toggle ${feed ? "on" : ""}`} aria-pressed={feed} onClick={() => setFeed(!feed)} title="Show or hide the event feed">
+                <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M3 4h10M3 8h10M3 12h6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                </svg>
+                Feed
               </button>
-            ))}
+            )}
           </div>
-          <div className="view" role="tabpanel" id={`view-${view}`} aria-labelledby={`tab-${view}`}>
-            {view === "swarm" && <SwarmView {...props} />}
-            {view === "dag" && <Dag {...props} />}
-            {view === "lanes" && <Lanes {...props} />}
-            {view === "ledger" && <Ledger {...props} />}
-            {view === "forecast" && <ForecastView {...props} />}
-          </div>
+          <ToolbarSlot.Provider value={slot}>
+            <div className="view" role="tabpanel" id={`view-${view}`} aria-labelledby={`tab-${view}`}>
+              {view === "swarm" && <SwarmView {...props} />}
+              {view === "dag" && <Dag {...props} />}
+              {view === "lanes" && <Lanes {...props} />}
+              {view === "ledger" && <Ledger {...props} />}
+              {view === "forecast" && <ForecastView {...props} />}
+            </div>
+          </ToolbarSlot.Provider>
         </section>
-        {drawer ? <Drawer {...props} onClose={() => setSelected(null)} /> : <Ticker {...props} />}
+        {drawer ? <Drawer {...props} onClose={() => setSelected(null)} /> : feed ? <Ticker {...props} /> : null}
       </div>
       <Transport session={session} />
       {report && <ReportOverlay session={session} onClose={() => setReport(false)} select={select} setView={setView} />}

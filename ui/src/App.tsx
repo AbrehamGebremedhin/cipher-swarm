@@ -96,7 +96,7 @@ export function App() {
   return (
     <div className="app">
       <header className="topbar">
-        <a className="brand" href="#/live" aria-label="Swarm Ledger home">
+        <a className="brand" href="#/live" aria-label="Swarm Ledger home" title="Swarm Ledger: watches cipher_swarm runs read-only">
           <Logo />
           <span>Swarm Ledger</span>
         </a>
@@ -109,11 +109,7 @@ export function App() {
           </a>
         </nav>
         <span className="spacer" />
-        {source && (
-          <span className={`pill ${source.kind === "api" ? "info" : ""}`} title={source.kind === "api" ? "Connected to ui/serve.py (read-only)" : "Static export: replay only"}>
-            {source.kind === "api" ? "read-only server" : "static export"}
-          </span>
-        )}
+        {source?.kind === "static" && <span className="topnote">Static replay</span>}
       </header>
       <main className="page" id="main">
         {!source ? (
