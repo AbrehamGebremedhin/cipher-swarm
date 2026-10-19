@@ -18,10 +18,11 @@ const MARK: Record<string, string> = {
 function Scrubber({ session }: { session: RunSession }) {
   const m = session.model;
   const c = session.clock;
+  const tb = session.timebase;
   const [box, size] = useSize<HTMLDivElement>();
   const canvas = useRef<HTMLCanvasElement>(null);
   const drag = useRef(false);
-  const dur = Math.max(m.duration, 1e-6);
+  const dur = Math.max(tb.duration, 1e-6);
 
   // activity histogram + markers, redrawn when the run grows or the playhead moves
   useEffect(() => {
@@ -31,7 +32,7 @@ function Scrubber({ session }: { session: RunSession }) {
     const H = size.h;
     const bins = Math.max(1, Math.floor(W / 3));
     const counts = new Array(bins).fill(0);
-    for (let i = 0; i < m.length; i++) counts[Math.min(bins - 1, Math.floor((m.t[i] / dur) * bins))]++;
+    for (let i = 0; i < m.length; i++) counts[Math.min(bins - 1, Math.floor((tb.timeOf(i) / dur) * bins))]++;
     const max = Math.sqrt(Math.max(1, ...counts)); // sqrt: one transaction can submit a thousand tasks at once
     const px = (c.t / dur) * W;
     const top = 6;
@@ -45,7 +46,7 @@ function Scrubber({ session }: { session: RunSession }) {
     }
     // markers: retries, expiries, deaths, skips, kills (shape + color)
     for (const mk of m.markers) {
-      const x = (m.t[mk.i] / dur) * W;
+      const x = (tb.timeOf(mk.i) / dur) * W;
       ctx.fillStyle = token(MARK[mk.kind] ?? "--muted");
       ctx.beginPath();
       ctx.moveTo(x, H - 2);
@@ -58,7 +59,7 @@ function Scrubber({ session }: { session: RunSession }) {
     for (const a of m.anchors) {
       const k = m.anchorVisibleAt(a);
       if (k < 0) continue;
-      const x = (m.t[k] / dur) * W;
+      const x = (tb.timeOf(k) / dur) * W;
       ctx.fillStyle = token("--w7");
       ctx.beginPath();
       ctx.moveTo(x, 0);
@@ -71,7 +72,7 @@ function Scrubber({ session }: { session: RunSession }) {
     }
     ctx.fillStyle = token("--text-1");
     ctx.fillRect(Math.round(px) - 1, 0, 2, H);
-  }, [size, m.length, c.t, dur, m, c, session.version]);
+  }, [size, m.length, c.t, dur, m, c, tb, session.version]);
 
   const toT = (clientX: number) => {
     const r = box.current!.getBoundingClientRect();
@@ -115,8 +116,8 @@ function Scrubber({ session }: { session: RunSession }) {
 
 export function Transport({ session }: { session: RunSession }) {
   const c = session.clock;
-  const m = session.model;
   const playing = c.playing || c.following;
+  const behind = session.live && c.following && c.chase ? c.backlog() : 0;
   return (
     <div className="transport">
       <button className="btn icon" onClick={() => c.toggle()} aria-label={playing ? "Pause (space)" : "Play (space)"} title={playing ? "Pause (space)" : "Play (space)"}>
@@ -137,6 +138,22 @@ export function Transport({ session }: { session: RunSession }) {
           LIVE
         </button>
       )}
+      <div className="seg" role="group" aria-label="Time base">
+        <button aria-pressed={session.timebaseMode === "story"} onClick={() => session.setTimebase("story")} title="Every step gets a readable slot; time is compressed">
+          Story
+        </button>
+        <button aria-pressed={session.timebaseMode === "real"} onClick={() => session.setTimebase("real")} title="True timing; bursts are bundled">
+          Real time
+        </button>
+      </div>
+      {behind > 5 && (
+        <span className="pill warn behind" role="status" title="Live story mode animates every step, so it runs a little behind and speeds up to catch up">
+          behind by {behind} events
+          <button className="btn small ghost" onClick={() => c.goLive(true)}>
+            skip
+          </button>
+        </span>
+      )}
       <label className="speed">
         <span className="sr-only">Playback speed</span>
         <select className="select" value={String(c.speed)} onChange={(e) => c.setSpeed((e.target.value === "fit" ? "fit" : Number(e.target.value)) as Speed)}>
@@ -148,7 +165,7 @@ export function Transport({ session }: { session: RunSession }) {
         </select>
       </label>
       <span className="clock num" aria-live="off">
-        {fmtClock(c.t)} <span className="muted">/ {fmtClock(m.duration)}</span>
+        {fmtClock(c.t)} <span className="muted">/ {fmtClock(session.timebase.duration)}</span>
       </span>
       <Scrubber session={session} />
       <span className="legend-mini small muted" aria-hidden="true">

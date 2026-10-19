@@ -1,19 +1,35 @@
-// RunSession ties one run's model, clock, live stream and live chain verifier together, and batches every
-// change into one notification per animation frame, so React re-renders at most once a frame.
+// RunSession ties one run's model, director, clock, live stream and live chain verifier together, and batches
+// every change into one notification per animation frame, so React re-renders at most once a frame.
 
 import { Clock } from "./clock";
+import { Director, RealTimebase, STORY_FIT_S, StoryTimebase, type Timebase } from "./director";
+import { FIT_S } from "./clock";
 import { RunModel } from "./indexes";
 import type { Source, StreamHandle } from "./source";
 import { LiveVerifier } from "./verify";
 
 export type StreamStatus = "replay" | "connecting" | "open" | "reconnecting" | "ended";
+export type TimebaseMode = "story" | "real";
+
+function savedTimebase(): TimebaseMode {
+  try {
+    const v = localStorage.getItem("swarm-ui:timebase");
+    if (v === "story" || v === "real") return v;
+  } catch {
+    /* storage unavailable */
+  }
+  return "story";
+}
 
 export class RunSession {
   readonly model: RunModel;
+  readonly director: Director;
   readonly clock: Clock;
   readonly verifier: LiveVerifier;
   readonly live: boolean;
   stream: StreamStatus;
+  timebaseMode: TimebaseMode;
+  timebase: Timebase;
   version = 0;
   private handle: StreamHandle | null = null;
   private raf = 0;
@@ -26,7 +42,12 @@ export class RunSession {
     this.model = model;
     this.live = live;
     this.stream = live ? "connecting" : "replay";
-    this.clock = new Clock(model, live ? "live" : "replay");
+    this.director = new Director(model);
+    this.timebaseMode = savedTimebase();
+    this.timebase = this.timebaseMode === "story" ? new StoryTimebase(this.director) : new RealTimebase(model);
+    this.clock = new Clock(this.timebase, live ? "live" : "replay");
+    this.clock.chase = live && this.timebaseMode === "story";
+    this.clock.fitSeconds = this.timebaseMode === "story" ? STORY_FIT_S : FIT_S;
     this.verifier = new LiveVerifier(() => this.touch());
     this.offClock = this.clock.subscribe(() => this.touch());
   }
@@ -36,12 +57,31 @@ export class RunSession {
     return new RunSession(source, db, new RunModel(snap), live && !snap.state.terminal);
   }
 
+  /** Story (every step gets a readable slot) or real time (true timing, bursts bundled). */
+  setTimebase(mode: TimebaseMode) {
+    if (mode === this.timebaseMode) return;
+    const i = this.clock.index;
+    this.timebaseMode = mode;
+    this.timebase = mode === "story" ? new StoryTimebase(this.director) : new RealTimebase(this.model);
+    this.clock.rebase(this.timebase, this.timebase.timeOf(i), {
+      chase: this.live && mode === "story",
+      fitSeconds: mode === "story" ? STORY_FIT_S : FIT_S,
+    });
+    try {
+      localStorage.setItem("swarm-ui:timebase", mode);
+    } catch {
+      /* storage unavailable */
+    }
+    this.touch();
+  }
+
   start() {
     if (this.live) {
       const m = this.model;
       this.handle = this.source.stream(this.db, m.runId, { cursor: m.cursor, kinds: m.kinds, workers: m.workers }, {
         onDelta: (d) => {
           m.apply(d);
+          this.director.update();
           void this.verifier.catchUp(m);
           this.touch();
         },

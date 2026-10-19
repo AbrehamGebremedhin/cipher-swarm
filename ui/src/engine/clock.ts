@@ -13,6 +13,9 @@ export interface ClockModel {
   indexAtTime(t: number): number;
 }
 
+export const CHASE_K = 40; // live catch-up: one extra x of speed per CHASE_K events of backlog
+export const CHASE_MAX = 200;
+
 type Listener = () => void;
 
 export class Clock {
@@ -21,6 +24,11 @@ export class Clock {
   playing = false;
   speed: Speed = "fit";
   following: boolean;
+  /** Live story mode: while following, play forward toward the head (faster the further behind) instead of
+   * jumping to it, so every beat is still animated. */
+  chase = false;
+  /** Seconds "fit" aims to play the whole timeline in. */
+  fitSeconds = FIT_S;
   private listeners = new Set<Listener>();
 
   constructor(private model: ClockModel, mode: "live" | "replay") {
@@ -31,8 +39,27 @@ export class Clock {
 
   setModel(model: ClockModel) {
     this.model = model;
-    if (this.following) this.t = model.duration;
+    if (this.following && !this.chase) this.t = model.duration;
     this.emit();
+  }
+
+  /** Switch time base (story <-> real) keeping the playhead on the same event. */
+  rebase(model: ClockModel, t: number, opts: { chase?: boolean; fitSeconds?: number } = {}) {
+    this.model = model;
+    this.chase = opts.chase ?? this.chase;
+    this.fitSeconds = opts.fitSeconds ?? this.fitSeconds;
+    this.t = this.following && !this.chase ? model.duration : Math.max(0, Math.min(model.duration, t));
+    this.emit();
+  }
+
+  /** Events between the playhead and the newest event. */
+  backlog(): number {
+    return Math.max(0, this.model.indexAtTime(this.model.duration) - this.index);
+  }
+
+  chaseRate(): number {
+    const base = this.speed === "fit" ? 1 : this.speed;
+    return Math.min(CHASE_MAX, base * (1 + this.backlog() / CHASE_K));
   }
 
   get index(): number {
@@ -45,11 +72,19 @@ export class Clock {
 
   /** Effective multiplier of real time. */
   rate(): number {
-    if (this.speed === "fit") return Math.max(1, this.model.duration / FIT_S);
+    if (this.speed === "fit") return Math.max(1, this.model.duration / this.fitSeconds);
     return this.speed;
   }
 
   tick(dt: number) {
+    if (this.following && this.chase) {
+      const end = this.model.duration;
+      if (this.t < end) {
+        this.t = Math.min(end, this.t + dt * this.chaseRate());
+        this.emit();
+      }
+      return;
+    }
     if (this.following) {
       if (this.t !== this.model.duration) {
         this.t = this.model.duration;
@@ -97,11 +132,13 @@ export class Clock {
     this.seek(t);
   }
 
-  goLive() {
+  /** Follow the head again. In chase mode this resumes catching up; `jump` skips the backlog. */
+  goLive(jump = false) {
     if (this.mode !== "live") return;
+    const wasFollowing = this.following;
     this.following = true;
     this.playing = false;
-    this.t = this.model.duration;
+    if (!this.chase || jump || wasFollowing) this.t = this.model.duration;
     this.emit();
   }
 
