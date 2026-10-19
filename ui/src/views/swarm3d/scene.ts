@@ -518,6 +518,22 @@ export class SceneManager {
       this.scene.add(g);
       this.stations.push({ group: g, ring, core, cradle, glow, label, labelEl: el, labelText: "", pos: { x: p.x, y: 0, z: p.z }, color });
     }
+    // a worker that joins later (w1 after w2 in a live run) shifts everyone's rank, and colors and arc slots follow rank
+    this.stations.forEach((st, w) => {
+      const p = pos[w];
+      st.group.position.set(p.x, 0, p.z);
+      st.pos = { x: p.x, y: 0, z: p.z };
+      const color = this.wcol[w];
+      if (st.color === color) return;
+      st.color = color;
+      st.ring.material.color.set(color);
+      st.core.material.color.set(color);
+      st.core.material.emissive.set(color);
+      st.cradle.material.color.set(color);
+      st.cradle.material.emissive.set(color);
+      (st.glow.material as THREE.SpriteMaterial).color.set(color);
+      st.labelEl.style.setProperty("--c", color);
+    });
   }
 
   private resize() {

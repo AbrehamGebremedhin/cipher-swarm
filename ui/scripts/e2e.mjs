@@ -266,6 +266,63 @@ const fps = await page.evaluate(async () => {
 check("DAG playback frame rate (headless)", fps > 30, `${fps.toFixed(0)} fps`);
 await page.close();
 
+// ---------------------------------------------------------------- Worker joins out of order
+// In a live run w1 can start after w2; its arrival changes every worker's rank, and stations must follow
+// (colors and arc slots are by rank). Simulated here by a delta that adds "w0", which ranks first.
+{
+  const p = await newPage();
+  await p.goto(runUrl);
+  await p.waitForFunction(() => window.__swarmScene && document.querySelectorAll(".l3d.station").length > 0, null, { timeout: 30000 });
+  const clash = await p.evaluate(async () => {
+    const m = window.__swarm.model;
+    m.apply({ new_kinds: [], new_workers: ["w0"], tasks: [], events: { seq: [], ts: [], task: [], worker: [], kind: [], data: [], prev: [], h: [] }, anchors: [], digests: {}, state: m.state });
+    await new Promise((r) => setTimeout(r, 800));
+    const SLOTS = ["--w1", "--w2", "--w3", "--w4", "--w5", "--w6", "--w8"];
+    const num = (w) => parseInt(/(\d+)$/.exec(w)?.[1] ?? "0", 10);
+    const work = m.workers.filter((w) => !w.startsWith("anchor")).sort((a, b) => num(a) - num(b));
+    const tok = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim().toLowerCase();
+    const bad = [];
+    for (const st of document.querySelectorAll(".l3d.station")) {
+      const name = st.querySelector(".st-name").textContent.trim();
+      const want = tok(name.startsWith("anchor") ? "--w7" : SLOTS[work.indexOf(name)]);
+      const got = st.style.getPropertyValue("--c").trim().toLowerCase();
+      if (want !== got) bad.push(`${name} ${got} (want ${want})`);
+    }
+    return bad.join("; ");
+  });
+  check("stations recolor when a worker joins out of order (live)", !clash, clash);
+  await p.close();
+}
+
+// ---------------------------------------------------------------- Tab row at tight widths
+// each view's controls share the tab row; none may spill out of it or sit under another control
+{
+  let worst = "";
+  for (const w of [390, 900, 1024]) {
+    const p = await newPage(w, 800);
+    await p.goto(runUrl);
+    await p.waitForSelector(".tabrow");
+    for (const tab of ["swarm", "dag", "lanes", "ledger", "forecast"]) {
+      await p.click(`#tab-${tab}`);
+      await sleep(400);
+      const bad = await p.evaluate(() => {
+        const row = document.querySelector(".tabrow").getBoundingClientRect();
+        const ctl = [...document.querySelectorAll(".tabrow button, .tabrow select")].map((e) => ({ e, r: e.getBoundingClientRect(), t: (e.getAttribute("aria-label") || e.textContent).trim() })).filter((c) => c.r.width > 0);
+        for (const c of ctl) if (c.r.left < row.left - 1 || c.r.right > row.right + 1 || c.r.bottom > row.bottom + 1) return `"${c.t}" spills out of the tab row`;
+        for (let i = 0; i < ctl.length; i++)
+          for (let j = i + 1; j < ctl.length; j++) {
+            const a = ctl[i].r, b = ctl[j].r;
+            if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1 && !ctl[i].e.contains(ctl[j].e)) return `"${ctl[i].t}" overlaps "${ctl[j].t}"`;
+          }
+        return "";
+      });
+      if (bad && !worst) worst = `${w}px ${tab}: ${bad}`;
+    }
+    await p.close();
+  }
+  check("view controls fit the tab row at 390, 900 and 1024px", !worst, worst);
+}
+
 // ---------------------------------------------------------------- Narrow screens
 {
   const p = await newPage(390, 844);
@@ -298,6 +355,8 @@ if (LIVE) {
   await sleep(3000);
   const b = await seqOf();
   check("live event feed advances", b > a, `${a} -> ${b}`);
+  await p.click("#tab-dag");
+  await sleep(1500);
   await shot(p, "70-live-dag");
   await p.click("#tab-lanes");
   await sleep(1500);

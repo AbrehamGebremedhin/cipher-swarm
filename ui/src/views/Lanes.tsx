@@ -53,14 +53,14 @@ export function Lanes({ session, index, selected, select }: ViewProps) {
     const top = 6;
     // axis + gridlines
     const ticks = x.ticks(Math.max(2, Math.floor(plotW / 110)));
-    ctx.font = `400 10.5px ${token("--font-mono")}`;
+    ctx.font = `400 11px ${token("--font-mono")}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
     for (const tk of ticks) {
       const px = Math.round(x(tk)) + 0.5;
       ctx.fillStyle = "rgba(255,255,255,0.045)";
       ctx.fillRect(px, top, 1, order.length * laneH);
-      ctx.fillStyle = token("--faint");
+      ctx.fillStyle = token("--muted");
       ctx.fillText(fmtClock(tk), px, top + order.length * laneH + 8);
     }
     ctx.fillStyle = token("--baseline");

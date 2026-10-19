@@ -343,7 +343,7 @@ export function Dag({ session, index, selected, select }: ViewProps) {
           ctx.fillText(c.label, cx, base - (c.sub ? 14 : 4));
           let span = w;
           if (c.sub) {
-            ctx.font = `400 10px ${token("--font-ui")}`;
+            ctx.font = `400 11px ${token("--font-ui")}`;
             ctx.fillStyle = token("--muted");
             const sub = ctx.measureText(c.sub).width + 6 <= colPx ? c.sub : c.sub.split(" ")[0];
             span = Math.max(span, ctx.measureText(sub).width);

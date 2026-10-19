@@ -86,7 +86,7 @@
 .run-name {
   font-family: var(--font-mono);
   font-weight: 600;
-  font-size: 13.5px;
+  font-size: 14px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -136,7 +136,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
   color: var(--muted);
@@ -166,18 +166,21 @@
   min-width: 0;
   min-height: 0;
 }
+/* tabs on the left, the view's controls on the right; when the controls don't fit beside the tabs
+   (a narrow window, or the feed open), they wrap onto a second line instead of overflowing */
 .tabrow {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  height: 44px;
+  gap: 0 12px;
+  min-height: 44px;
   padding: 0 8px 0 4px;
   border-bottom: 1px solid var(--border);
   min-width: 0;
 }
 .view-tabs {
   display: flex;
-  align-self: stretch;
+  height: 44px;
   gap: 2px;
   flex: none;
 }
@@ -201,9 +204,10 @@
   border-bottom-color: var(--text-1);
 }
 .tab-tools {
-  flex: 1;
-  min-width: 0;
+  flex: 1 0 auto;
+  min-height: 44px;
   display: flex;
+  align-items: center;
   justify-content: flex-end;
 }
 .vt {
@@ -246,7 +250,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--text-2);
 }
 .key-glyph {
@@ -447,7 +451,7 @@
   background: #fff;
 }
 .transport .clock {
-  font-size: 12.5px;
+  font-size: 12px;
   white-space: nowrap;
   min-width: 112px;
 }
@@ -470,7 +474,7 @@
   border-radius: 6px;
   background: #1d1d1b;
   border: 1px solid var(--border-strong);
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-1);
   white-space: nowrap;
   pointer-events: none;
@@ -509,7 +513,7 @@
 }
 .live-picker h2 {
   margin: 6px 0 20px;
-  font-size: 22px;
+  font-size: 20px;
 }
 .run-cards {
   display: grid;
@@ -582,7 +586,7 @@
 }
 .section-head h2 {
   margin: 4px 0;
-  font-size: 22px;
+  font-size: 20px;
 }
 .section-head p {
   margin: 0;
@@ -671,7 +675,7 @@ table.data th.r {
 }
 .dr-head h3 {
   margin: 0;
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 600;
 }
 .dr-head p {
@@ -879,7 +883,7 @@ table.data th.r {
 }
 .rp-head h3 {
   margin: 0;
-  font-size: 17px;
+  font-size: 16px;
 }
 .rp-section > p {
   margin: 0;
@@ -887,7 +891,7 @@ table.data th.r {
 .brief-grid {
   border-collapse: separate;
   border-spacing: 2px;
-  font-size: 11.5px;
+  font-size: 12px;
 }
 .brief-grid th {
   font-weight: 500;
@@ -908,7 +912,7 @@ table.data th.r {
   border: 1px solid var(--border);
   background: var(--surface-3);
   color: var(--text-1);
-  font-size: 11.5px;
+  font-size: 12px;
   cursor: pointer;
   white-space: nowrap;
   text-align: center;
@@ -1057,11 +1061,14 @@ table.data th.r {
     padding: 0 10px;
   }
   .tab-tools {
-    flex: 1;
+    flex: 1 1 0;
+    min-width: 0;
     justify-content: flex-start;
-    overflow-x: auto;
-    scrollbar-width: none;
     padding: 6px 0;
+  }
+  .tab-tools .vt {
+    flex-wrap: wrap;
+    row-gap: 6px;
   }
   .tab-tools:empty {
     display: none;
@@ -1134,7 +1141,7 @@ table.data th.r {
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
   display: grid;
   gap: 2px;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 .tt-value {
   font-weight: 650;
@@ -1270,7 +1277,7 @@ table.data th.r {
   border: 1px solid rgba(144, 133, 233, 0.5);
   background: rgba(144, 133, 233, 0.16);
   color: #c4bdf5;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   overflow: hidden;
@@ -1394,7 +1401,7 @@ table.data th.r {
   gap: 6px;
 }
 .b-hash {
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-2);
 }
 .note-card {
@@ -1435,7 +1442,7 @@ table.data th.r {
 .diff {
   display: grid;
   gap: 2px;
-  font-size: 11.5px;
+  font-size: 12px;
   word-break: break-all;
 }
 .diff .del {
@@ -1633,7 +1640,7 @@ dl.facts .contents {
 }
 .fc-q {
   margin: 4px 0 0;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 500;
   line-height: 1.4;
   max-width: 60ch;
@@ -1646,7 +1653,7 @@ dl.facts .contents {
   min-width: 92px;
 }
 .fc-final .num {
-  font-size: 26px;
+  font-size: 20px;
   font-weight: 700;
 }
 .pbar {
@@ -1689,7 +1696,7 @@ dl.facts .contents {
   left: 110px;
   right: 64px;
   height: 14px;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted);
 }
 .lo-axis span {
@@ -1897,7 +1904,7 @@ dl.facts .contents {
   isolation: isolate; /* CSS2DRenderer z-indexes its labels; keep them under the HUD */
 }
 .l3d {
-  font: 500 11.5px/1.3 var(--font-ui);
+  font: 500 12px/1.3 var(--font-ui);
   color: var(--text-2);
   white-space: pre;
   text-align: center;
@@ -1945,7 +1952,7 @@ dl.facts .contents {
   background: rgba(144, 133, 233, 0.12);
 }
 .l3d.chain-head {
-  font: 500 10.5px var(--font-mono);
+  font: 500 11px var(--font-mono);
   color: var(--muted);
   background: none;
   text-shadow: 0 1px 2px #000;
@@ -1974,7 +1981,7 @@ dl.facts .contents {
   background: rgba(45, 33, 8, 0.85);
 }
 .l3d.big {
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 650;
   padding: 4px 12px;
 }
@@ -2011,7 +2018,7 @@ dl.facts .contents {
   padding: 3px 4px 3px 0;
   border-radius: var(--r-1);
   cursor: pointer;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 18px;
   color: var(--text-1);
 }
