@@ -241,6 +241,17 @@ class TestStream(Base):
             seqs += d["events"]["seq"]
         self.assertEqual(seqs, [e["seq"] for e in self.s.raw_events("r1")])
         self.assertEqual(len(known), 10)  # 8 tasks + 2 children spawned mid-stream
+        # a task's digest arrives in the same message as its completion event, and only then
+        seen, kinds = {}, []
+        for m in msgs[:-1]:
+            d = json.loads(m["data"])
+            kinds += d["new_kinds"]
+            finished = {str(t) for k, t in zip(d["events"]["kind"], d["events"]["task"]) if kinds[k] in ("completed", "dead")}
+            self.assertEqual(set(d["digests"]), finished)
+            for tid in d["digests"]:
+                self.assertNotIn(tid, seen, "digest sent twice")
+                seen[tid] = d["digests"][tid]
+        self.assertEqual(set(seen), {str(t["id"]) for t in self.s.tasks("r1") if t["status"] == "done"})
 
     def test_reconnect_with_last_event_id_is_lossless(self):
         t = threading.Thread(target=self.writer)
@@ -322,6 +333,33 @@ class TestMockRun(unittest.TestCase):
         for f in fc["forecasts"]:
             p = q.aggregate_logodds([m["p"] for m in f["members"]], f["weights"], fc["extremize"])
             self.assertAlmostEqual(round(p, 6), f["p_final"], places=6)
+
+    def test_digests_cover_every_finished_task_by_role(self):
+        st = self.cat.store("run/swarm.db")
+        snap = serve.snapshot(st, "m1")
+        tasks = {str(t["id"]): t for t in st.tasks("m1")}
+        dg = snap["digests"]
+        self.assertEqual(set(dg), {k for k, t in tasks.items() if t["status"] in ("done", "dead")})
+        for k, d in dg.items():
+            t = tasks[k]
+            r = t["result"] or {}
+            if t["status"] == "dead":
+                self.assertIn("error", d)
+            elif r.get("noop"):
+                self.assertEqual(d, {"noop": True})
+            elif t["role"] == "research":
+                self.assertEqual([x[0] for x in d["f"]], [f["metric"] for f in r["findings"]])
+            elif t["role"] == "verify":
+                self.assertEqual(d["ok"], r["ok"])
+                if r["ok"]:
+                    self.assertEqual(set(d["metrics"]), set(r["metrics"]))
+            elif t["role"] == "forecast":
+                self.assertEqual(d["p"], r["p_final"])
+            elif t["role"] == "anchor":
+                self.assertEqual(d["hcs_seq"], r["anchor"]["hcs_sequence"])
+            elif t["role"] == "judge":
+                self.assertEqual(d["verdict"], r["verdict"])
+        self.assertLess(len(json.dumps(dg)), 400_000)
 
     def test_static_export_equals_the_api(self):
         out = self.root / "export"

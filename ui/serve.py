@@ -281,6 +281,65 @@ def _tasks(c, run_id: str, after_id: int = 0) -> list:
     return out
 
 
+def _r6(v):
+    return round(v, 6) if isinstance(v, float) else v
+
+
+def digest(role: str, status: str, result, error) -> dict:
+    """The few numbers an animation needs from a finished task's result (the drawer still fetches it in full)."""
+    if status == "dead":
+        return {"error": (error or "").strip().split("\n")[0][:160]}
+    r = result if isinstance(result, dict) else {}
+    if r.get("noop"):
+        return {"noop": True}
+    if role in ("research", "riskres"):
+        return {"calls": r.get("calls"), "f": [[f.get("metric"), _r6(f.get("value")), f.get("label")] for f in r.get("findings", [])[:8]]}
+    if role in ("verify", "riskver"):
+        out = {"ok": bool(r.get("ok")), "cell": r.get("cell")}
+        if r.get("ok"):
+            out["metrics"] = {k: _r6(v) for k, v in (r.get("metrics") or {}).items()}
+            out["label"] = r.get("label")
+        else:
+            out["refuted"] = [[x.get("metric"), x.get("reasons", [])] for x in r.get("refuted", [])]
+            out["missing"] = r.get("missing", [])
+        return out
+    if role == "forecast":
+        return {"p": r.get("p_final"), "m": [[x["agent"], x["p"]] for x in r.get("members", [])], "w": r.get("weights"),
+                "q": r.get("qtype"), "ai": bool(r.get("routed_to_ai"))}
+    if role == "challenge":
+        return {"cell": r.get("cell"), "param": r.get("param"), "value": r.get("value")}
+    if role == "defend":
+        return {"cell": r.get("cell"), "position": r.get("position"), "citations": len(r.get("citations") or [])}
+    if role == "judge":
+        return {"cell": r.get("cell"), "verdict": r.get("verdict"), "from": r.get("original_label"), "to": r.get("perturbed_label")}
+    if role == "allocate":
+        p = r.get("proposal") or {}
+        return {"method": p.get("method"), "deployed": _r6(p.get("deployed")), "n": len(p.get("weights") or {})}
+    if role == "synth":
+        cov = (r.get("brief") or {}).get("coverage") or {}
+        return {"verified": cov.get("verified_cells"), "expected": cov.get("expected_cells"), "escalated": r.get("escalated_cells")}
+    if role == "anchor":
+        a = r.get("anchor") or {}
+        return {"topic": a.get("topic_id"), "hcs_seq": a.get("hcs_sequence"), "consensus_ts": a.get("consensus_timestamp")}
+    if isinstance(r.get("report"), dict):
+        return {"report": True, "digest": r["report"].get("digest")}
+    if role == "plan":
+        return {"cells": r.get("cells")}
+    return {}
+
+
+def _digests(c, run_id: str, task_ids=None) -> dict:
+    q = "SELECT id, role, status, result, error FROM tasks WHERE run_id=? AND status IN ('done','dead')"
+    params: list = [run_id]
+    if task_ids is not None:
+        if not task_ids:
+            return {}
+        q += " AND id IN (%s)" % ",".join("?" * len(task_ids))
+        params += list(task_ids)
+    return {str(r["id"]): digest(r["role"], r["status"], json.loads(r["result"]) if r["result"] else None, r["error"])
+            for r in c.execute(q, params)}
+
+
 class Tables:
     """String tables for the columnar event encoding; indexes are stable for the life of a stream."""
 
@@ -361,6 +420,7 @@ def snapshot(store: ROStore, run_id: str) -> dict:
         tasks = _tasks(c, run_id)
         anchors = _anchors(c, run_id)
         state = run_state(c, run_id)
+        digests = _digests(c, run_id)
     finally:
         c.execute("COMMIT")
     tables = Tables()
@@ -371,6 +431,7 @@ def snapshot(store: ROStore, run_id: str) -> dict:
         "state": state, "tasks": tasks, "events": encode_events(evs, tables),
         "kinds": tables.kinds, "workers": tables.workers,
         "anchors": [_anchor(a, evs) for a in anchors],
+        "digests": digests,
         "chain": {"ok": not problems, "problems": problems[:20], "checked": len(evs),
                   "unanchored_tail": sum(1 for e in evs if e["seq"] > last_anchored)},
         "cursor": {"seq": evs[-1]["seq"] if evs else 0, "task": tasks[-1]["id"] if tasks else 0,
@@ -387,13 +448,16 @@ def delta(c, run_id: str, cur: dict, tables: Tables) -> dict | None:
         tasks = _tasks(c, run_id, cur["task"])
         anchors = _anchors(c, run_id, cur["anchor"])
         state = run_state(c, run_id)
+        # digests of the tasks that finished in this batch, read in the same transaction as their events
+        finished = sorted({e["task_id"] for e in evs if e["kind"] in ("completed", "dead") and e["task_id"] is not None})
+        digests = _digests(c, run_id, finished)
     finally:
         c.execute("COMMIT")
     if not (evs or tasks or anchors) and state == cur.get("state"):
         return None
     k0, w0 = len(tables.kinds), len(tables.workers)
     out = {"events": encode_events(evs, tables), "tasks": tasks, "state": state,
-           "anchors": [_anchor(a, None) for a in anchors]}
+           "anchors": [_anchor(a, None) for a in anchors], "digests": digests}
     out["new_kinds"], out["new_workers"] = tables.kinds[k0:], tables.workers[w0:]
     if evs:
         cur["seq"] = evs[-1]["seq"]

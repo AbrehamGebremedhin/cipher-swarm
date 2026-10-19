@@ -2,7 +2,7 @@
 // Events arrive in seq order (snapshot, then live deltas), so every index here only ever appends.
 // Status at any point is a binary search, which is what makes scrubbing back through a live run cheap.
 
-import type { Anchor, Delta, EventCols, RunState, Snapshot, Task } from "./types";
+import type { Anchor, Delta, Digest, EventCols, RunState, Snapshot, Task } from "./types";
 
 /** Display state of a task: the store's status plus the transient ones the event log reveals. */
 export type View = "hidden" | "pending" | "claimed" | "retry" | "done" | "dead" | "skipped";
@@ -73,6 +73,7 @@ export class RunModel {
   tasks: Task[] = [];
   taskIndex = new Map<number, number>();
   anchors: Anchor[] = [];
+  digests: Record<string, Digest> = {};
   initialChain: Snapshot["chain"];
 
   // events (columnar, appended)
@@ -113,6 +114,7 @@ export class RunModel {
     this.addTasks(s.tasks);
     this.addEvents(s.events);
     this.anchors = [...s.anchors];
+    this.digests = { ...(s.digests ?? {}) };
   }
 
   get length(): number {
@@ -136,6 +138,7 @@ export class RunModel {
     this.addTasks(d.tasks);
     this.addEvents(d.events);
     for (const a of d.anchors) if (!this.anchors.some((x) => x.anchor_no === a.anchor_no)) this.anchors.push(a);
+    Object.assign(this.digests, d.digests ?? {});
     this.state = d.state;
     this.version++;
   }
@@ -284,6 +287,10 @@ export class RunModel {
 
   tokensAt(i: number): number {
     return i < 0 ? 0 : this.tokensPrefix[i];
+  }
+
+  digestOf(ti: number): Digest | undefined {
+    return ti >= 0 ? this.digests[String(this.tasks[ti].id)] : undefined;
   }
 
   kindName(i: number): string {

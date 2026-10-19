@@ -67,6 +67,43 @@ export interface Cursor {
   anchor: number;
 }
 
+/** Compact per-task result summary from serve.py's digest(), keyed by task id. Shape depends on the role. */
+export interface Digest {
+  error?: string;
+  noop?: boolean;
+  calls?: number;
+  f?: [string, number | string | null, string][]; // research: metric, value, label
+  ok?: boolean;
+  cell?: string;
+  metrics?: Record<string, number | string | null>;
+  label?: string;
+  refuted?: [string | null, string[]][];
+  missing?: string[];
+  p?: number; // forecast
+  m?: [string, number][];
+  w?: number[];
+  q?: string;
+  ai?: boolean;
+  param?: string;
+  value?: unknown;
+  position?: string;
+  citations?: number;
+  verdict?: string;
+  from?: string;
+  to?: string;
+  method?: string;
+  deployed?: number;
+  n?: number;
+  verified?: number;
+  expected?: number;
+  escalated?: number;
+  topic?: string;
+  hcs_seq?: number;
+  consensus_ts?: string;
+  report?: boolean;
+  digest?: string;
+}
+
 export interface Snapshot {
   run_id: string;
   db: string;
@@ -78,6 +115,7 @@ export interface Snapshot {
   kinds: string[];
   workers: string[];
   anchors: Anchor[];
+  digests?: Record<string, Digest>;
   chain: { ok: boolean; problems: string[]; checked: number; unanchored_tail: number };
   cursor: Cursor;
 }
@@ -87,6 +125,7 @@ export interface Delta {
   tasks: Task[];
   state: RunState;
   anchors: Anchor[];
+  digests?: Record<string, Digest>;
   new_kinds: string[];
   new_workers: string[];
   cursor: Cursor;

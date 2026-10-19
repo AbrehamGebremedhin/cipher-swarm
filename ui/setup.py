@@ -84,7 +84,8 @@ def seed_demo(root: Path) -> None:
     demo, hist = root / "ui-demo", root / "ui-demo-hist"
     demo.mkdir(parents=True, exist_ok=True)
     hist.mkdir(parents=True, exist_ok=True)
-    mock = {"SWARM_MOCK": json.dumps({"latency_s": 0}), "SWARM_LLM": "mock"}
+    # hallucinate_p: the mock researcher sometimes misreports, so verifiers refute and stage 2 re-researches
+    mock = {"SWARM_MOCK": json.dumps({"latency_s": 0, "hallucinate_p": 0.15}), "SWARM_LLM": "mock"}
     if not (demo / "swarm.db").exists():
         say("no runs found: seeding a mock demo run (synthetic data, mock model, local ledger)")
         run([PY, "-m", "cipher_swarm", "snapshot", "--out", str(demo / "snap.db")], quiet=True)
@@ -111,7 +112,7 @@ def demo_live(root: Path, latency: float) -> Path:
     kw = {"start_new_session": True} if os.name != "nt" else {"creationflags": 0x00000200}  # detach (new process group on Windows)
     subprocess.Popen([PY, "-m", "cipher_swarm", "run", "--db", str(d / "swarm.db"), "--snapshot", str(snap),
                       "--workers", "4", "--run-id", rid, "--llm", "mock", "--out", str(d / "brief.json")],
-                     cwd=REPO, env={**os.environ, "SWARM_MOCK": json.dumps({"latency_s": latency}), "SWARM_LLM": "mock"},
+                     cwd=REPO, env={**os.environ, "SWARM_MOCK": json.dumps({"latency_s": latency, "hallucinate_p": 0.15}), "SWARM_LLM": "mock"},
                      stdout=log, stderr=subprocess.STDOUT, **kw)
     say(f"live demo run {rid} started in {d} (log: run.log); it appears in Live within a few seconds")
     return d
