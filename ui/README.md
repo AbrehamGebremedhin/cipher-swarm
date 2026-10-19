@@ -17,9 +17,28 @@ python ui/serve.py --root runs/                      # terminal 1: the read-only
 python -m cipher_swarm run --db runs/x/swarm.db ...  # terminal 2: any run under the root
 ```
 
-With no keys, `python ui/setup.py --demo-live` starts a slowed mock swarm (same task graph, about two minutes) to watch.
+With no keys, `python ui/setup.py --demo-live` starts a slowed mock swarm to watch (same task graph, about two minutes). Its mock researcher sometimes misreports, so you also see verifiers refute and a second researcher take over.
 
 A run shows as **live** while events keep arriving. It shows as **stalled** when it is unfinished and nothing has been written for two minutes, which usually means the supervisor stopped. Scrubbing back during a live run pauses there; **LIVE** (or `L`) returns to the head.
+
+## The Swarm stage (3D)
+
+The first tab draws the run as a scene. Tasks wait as cubes in a pool on the floor, and workers stand on stations around it. The hash chain rises as a helix behind them, under the ledger beacon. Every step plays out as it happened:
+
+- a claimed task flies to its worker
+- the model thinks (token count rising)
+- a tool call orbits with its arguments
+- the computed value pops out
+- the verifier sets the researcher's number against its own recompute: a match, or a refutation with the reason and a red arc to the second researcher
+- every event drops a block onto the chain
+- an anchor folds its range into a Merkle tree and flies the root to the beacon, showing the HCS sequence and consensus time
+
+Challenge, defense and judging arc between stations, and forecast members pool into p_final. A narration panel says each step in words (also to screen readers). Click any cube, station or block for details.
+
+- **Story** (default) gives every step a readable slot, so time is compressed and a 24-coin run takes about ten minutes at 4×. **Real time** keeps true timing and bundles bursts ("+7"). The toggle sits beside the speed control and applies to every view.
+- **Live** in story mode runs a little behind the swarm and speeds up to catch up. A "behind by N events" badge shows the lag, and **skip** jumps to now.
+- The calculations shown are the ones cipher_swarm records: the researcher's metric and label, the verifier's recompute or refuted reasons, forecast members and p_final, and verdicts. Raw tool output is not recorded, so it can't be shown.
+- three.js loads only when this view opens. The scene lowers its resolution on slow GPUs, `prefers-reduced-motion` turns off flights and auto-orbit, and without WebGL the view says so and points to the 2D views.
 
 ## The views
 
@@ -33,7 +52,7 @@ A run shows as **live** while events keep arriving. It shows as **stalled** when
 
 Click any task, worker, lane bar, feed row or block for details: the result, every model response and tool call, attempts and fences, and the ledger events. cipher_swarm records model responses but not prompts, so prompts are not shown.
 
-Keys: `space` play/pause, `1`–`4` views, `L` live, `Esc` close, arrows on the scrubber.
+Keys: `space` play/pause, `1`–`5` views, `L` live, `Esc` close, arrows on the scrubber.
 
 ## Your real runs
 

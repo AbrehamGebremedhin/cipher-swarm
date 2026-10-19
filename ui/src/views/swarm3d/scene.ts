@@ -234,6 +234,8 @@ export class SceneManager {
   private stations: Station[] = [];
   private beacon!: THREE.Group;
   private beaconDiscs: THREE.Mesh[] = [];
+  private beaconLabel!: HTMLDivElement;
+  private beaconAnchors = -1;
   private flyers!: Particles;
   private orbs!: Particles;
   private rings!: Rings;
@@ -248,10 +250,16 @@ export class SceneManager {
   private down: { x: number; y: number } | null = null;
   private hoverAt = 0;
   autoRotate: boolean;
+  /** Rolling cost of the scene's own JavaScript per frame, in ms (excludes GPU raster). */
+  stats = { jsMs: 0, frames: 0, pixelRatio: 1 };
+  private maxRatio = Math.min(2, window.devicePixelRatio || 1);
+  private ratio = this.maxRatio;
+  private fpsWindow = { t: 0, n: 0 };
 
   constructor(private el: HTMLElement, private host: SceneHost) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
     this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    this.stats.pixelRatio = Math.min(2, window.devicePixelRatio || 1);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.domElement.className = "swarm-gl";
@@ -384,9 +392,8 @@ export class SceneManager {
     s.add(this.beacon);
     const bl = document.createElement("div");
     bl.className = "l3d beacon";
-    const anchors = this.host.session.model.anchors;
-    const net = anchors.find((a) => a.mirror_url) ? "Hedera Consensus Service" : "Ledger (local HCS look-alike)";
-    bl.textContent = `${net}${anchors[0] ? ` · topic ${anchors[0].topic_id}` : ""}`;
+    this.beaconLabel = bl;
+    this.updateBeaconLabel();
     const blo = new CSS2DObject(bl);
     blo.position.set(0, 3.2, 0);
     this.beacon.add(blo);
@@ -398,6 +405,15 @@ export class SceneManager {
     this.labels = new LabelPool(s, 44);
     this.syncWorkers();
     this.syncPool();
+  }
+
+  /** The beacon names the network and topic once the run has anchored (a live run may not have yet). */
+  private updateBeaconLabel() {
+    const anchors = this.host.session.model.anchors;
+    if (anchors.length === this.beaconAnchors) return;
+    this.beaconAnchors = anchors.length;
+    const net = anchors.find((a) => a.mirror_url) ? "Hedera Consensus Service" : "Ledger (local HCS look-alike)";
+    this.beaconLabel.textContent = `${net}${anchors[0] ? ` · topic ${anchors[0].topic_id}` : " · no anchor yet"}`;
   }
 
   /** Pool and stations follow the model as a live run adds tasks and workers. */
@@ -537,11 +553,13 @@ export class SceneManager {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.frame);
     if (document.hidden) return;
+    const t0 = performance.now();
     const s = this.host.session;
     const m = s.model;
     const d = s.director;
     this.syncWorkers();
     this.syncPool();
+    this.updateBeaconLabel();
     const i = s.clock.index;
     const T = s.clock.t;
     const actives: Active[] = i < 0 ? [] : s.timebaseMode === "story" ? d.activeStory(T) : d.activeReal(T, s.clock.rate());
@@ -620,9 +638,33 @@ export class SceneManager {
     this.lines.end();
     this.labels.end();
     this.controls.update();
+    this.stats.jsMs = this.stats.jsMs * 0.9 + (performance.now() - t0) * 0.1;
+    this.stats.frames++;
+    this.adaptResolution(now);
     this.renderer.render(this.scene, this.camera);
     this.labels2d.render(this.scene, this.camera);
   };
+
+  /** Fill rate is the cost that varies by machine: drop the pixel ratio while frames are slow (down to 0.6),
+   * raise it back toward the screen's own when there is headroom. Checked every two seconds. */
+  private adaptResolution(now: number) {
+    const w = this.fpsWindow;
+    if (!w.t) w.t = now;
+    w.n++;
+    if (now - w.t < 2000) return;
+    const fps = (w.n * 1000) / (now - w.t);
+    w.t = now;
+    w.n = 0;
+    let next = this.ratio;
+    if (fps < 30 && this.ratio > 0.6) next = Math.max(0.6, this.ratio * 0.8);
+    else if (fps > 55 && this.ratio < this.maxRatio) next = Math.min(this.maxRatio, this.ratio * 1.15);
+    if (Math.abs(next - this.ratio) > 0.01) {
+      this.ratio = next;
+      this.stats.pixelRatio = next;
+      this.renderer.setPixelRatio(next);
+      this.renderer.setSize(this.el.clientWidth, this.el.clientHeight);
+    }
+  }
 
   /** Task each worker holds at event i (its open attempt), or -1. */
   private holding(i: number): number[] {

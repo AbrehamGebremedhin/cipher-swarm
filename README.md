@@ -377,7 +377,7 @@ The parse and join layer is tested against API-shaped fixtures (`tests/test_live
 
 ## UI
 
-`ui/` is a mission-control view of the swarm. **Live** attaches to a running swarm and shows its task graph, worker lanes, hash chain and forecasts as events arrive. **History** replays any finished run through the same views and adds a cross-run forecast calibration panel. The server opens every database read-only. The browser recomputes each event hash and Merkle root itself, and checks each report's digest against the final anchor.
+`ui/` is a mission-control view of the swarm. Its **Swarm** stage animates the run in 3D: workers claim tasks, models think, tools run, verifiers recompute or refute, blocks land on the hash chain, and anchors fold into Merkle trees that post to the ledger. **Live** attaches to a running swarm and shows this, plus its task graph, worker lanes, hash chain and forecasts, as events arrive. **History** replays any finished run through the same views and adds a cross-run forecast calibration panel. The server opens every database read-only. The browser recomputes each event hash and Merkle root itself, and checks each report's digest against the final anchor.
 
 ```bash
 python ui/setup.py --serve      # install, test, build, serve http://127.0.0.1:8765 (Python 3.11+, Node 18+)

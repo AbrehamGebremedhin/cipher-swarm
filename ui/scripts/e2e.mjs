@@ -62,10 +62,87 @@ const runUrl = `${BASE}/#/run/${encodeURIComponent(done.db)}/${encodeURIComponen
   await page.close();
 }
 
+// ---------------------------------------------------------------- Swarm stage (3D)
+{
+  const p = await newPage();
+  await p.goto(runUrl);
+  await p.waitForSelector(".runbar");
+  check("Swarm is the default view", (await p.locator("#tab-swarm").getAttribute("aria-selected")) === "true");
+  await p.waitForFunction(() => window.__swarm && window.__swarmScene, null, { timeout: 30000 });
+  check("3D stage starts (WebGL)", (await p.locator(".swarm-gl").count()) === 1);
+  check("story mode by default", await p.evaluate(() => window.__swarm.timebaseMode === "story"));
+  const at = (kind, nth, frac) =>
+    p.evaluate(([kind, nth, frac]) => {
+      const s = window.__swarm;
+      const d = s.director;
+      const idx = d.kind.map((k, i) => (k === kind ? i : -1)).filter((i) => i >= 0);
+      const i = idx[Math.min(nth, idx.length - 1)];
+      if (i === undefined) return false;
+      s.clock.pause();
+      s.clock.scrub(d.start[i] + d.dur[i] * frac);
+      return true;
+    }, [kind, nth, frac]);
+  const labelText = (sel) => p.evaluate((sel) => [...document.querySelectorAll(sel)].filter((e) => e.closest("[style*='display: none']") === null && e.offsetParent !== null).map((e) => e.textContent).join(" | "), sel);
+  if (await at("verify", 30, 0.3)) {
+    await sleep(700);
+    const t = await labelText(".l3d.chip");
+    check("verify beat sets the researcher's value against the recompute", t.includes("researcher") && t.includes("recomputed"), t.slice(0, 90));
+    await shot(p, "80-swarm-verify");
+  }
+  if (await at("refute", 3, 0.65)) {
+    await sleep(700);
+    const t = await labelText(".l3d.bad");
+    const nar = await p.locator(".narration li").first().innerText();
+    check("refute beat shows the reason and the narration says so", t.includes("✗") && nar.includes("refutes"), `${t.slice(0, 50)} / ${nar.slice(0, 60)}`);
+    await shot(p, "81-swarm-refute");
+  }
+  if (await at("anchor", 0, 0.45)) {
+    await sleep(700);
+    await shot(p, "82-swarm-anchor-fold");
+    await at("anchor", 0, 0.92);
+    await sleep(700);
+    const t = await labelText(".l3d.value");
+    check("anchor beat posts the root to the ledger (topic and message #)", /message #\d+/.test(t), t.slice(0, 90));
+    await shot(p, "83-swarm-anchor-posted");
+  }
+  // real time keeps the playhead on the same event
+  const before = await p.evaluate(() => window.__swarm.clock.index);
+  await p.click(".transport button:has-text('Real time')");
+  const after = await p.evaluate(() => ({ i: window.__swarm.clock.index, mode: window.__swarm.timebaseMode }));
+  check("switching to real time keeps the event", after.mode === "real" && after.i === before, `${before} -> ${after.i}`);
+  await p.click(".transport button:has-text('Story')");
+  // clicking a station opens that worker's drawer (real mouse, through the 3D picking)
+  const pos = await p.evaluate(() => window.__swarmScene.screenOf({ worker: 0 }));
+  if (pos) {
+    await p.mouse.click(pos.x, pos.y);
+    await sleep(500);
+    check("clicking a station in 3D opens the worker drawer", (await p.locator(".drawer .tiles").count()) === 1);
+    await p.click(".dr-close");
+  }
+  // let adaptive resolution settle, then measure the scene's own frames and its JavaScript cost
+  const perf = await p.evaluate(async () => {
+    const s = window.__swarm;
+    const m = window.__swarmScene;
+    s.clock.scrub(s.timebase.duration * 0.3);
+    s.clock.play();
+    await new Promise((r) => setTimeout(r, 6000));
+    const f0 = m.stats.frames;
+    const t0 = performance.now();
+    await new Promise((r) => setTimeout(r, 3000));
+    s.clock.pause();
+    return { fps: ((m.stats.frames - f0) * 1000) / (performance.now() - t0), js: m.stats.jsMs, ratio: m.stats.pixelRatio };
+  });
+  check("3D scene JavaScript stays cheap per frame", perf.js < 8, `${perf.js.toFixed(1)} ms/frame`);
+  check("3D stage frame rate after adaptive resolution (software WebGL here; a GPU is faster)", perf.fps >= 10, `${perf.fps.toFixed(0)} fps at pixel ratio ${perf.ratio.toFixed(2)}`);
+  await shot(p, "84-swarm-playing");
+  await p.close();
+}
+
 // ---------------------------------------------------------------- Replay: every view at 0/25/60/100%
 const page = await newPage();
 await page.goto(runUrl);
 await page.waitForSelector(".runbar");
+await page.click("#tab-dag");
 for (const [tab, name] of [["dag", "dag"], ["lanes", "workers"], ["ledger", "ledger"], ["forecast", "forecasts"]]) {
   await page.click(`#tab-${tab}`);
   for (const f of [0, 0.25, 0.6, 1]) {
@@ -177,6 +254,12 @@ if (LIVE) {
   await p.goto(`${BASE}/#/live`);
   await p.waitForSelector(".runbar .pill.live", { timeout: 30000 });
   check("Live auto-attaches to the running swarm", true);
+  await p.waitForFunction(() => window.__swarm && window.__swarmScene, null, { timeout: 30000 });
+  check("live opens on the 3D stage in story mode, chasing the head", await p.evaluate(() => window.__swarm.timebaseMode === "story" && window.__swarm.clock.chase));
+  await sleep(4000);
+  const lag = await p.evaluate(() => window.__swarm.clock.backlog());
+  check("live story mode reports its lag", lag === 0 || (await p.locator(".behind").count()) === 1 || lag <= 5, `${lag} events behind`);
+  await shot(p, "73-live-swarm");
   const seqOf = async () => Number((await p.locator(".ticker-head .num").innerText()).match(/seq (\d+)/)?.[1] ?? 0);
   const a = await seqOf();
   await sleep(3000);
