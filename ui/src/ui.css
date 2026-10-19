@@ -1624,3 +1624,54 @@ dl.facts .contents {
     overflow: visible;
   }
 }
+
+/* grid children must be allowed to shrink, or a wide table widens the page instead of scrolling */
+.history > *,
+.cal-grid > *,
+.rp-body > *,
+.fc-body > * {
+  min-width: 0;
+}
+@media (max-width: 860px) {
+  .history {
+    padding: 20px 16px 48px;
+  }
+  .section-head .row,
+  .search {
+    width: 100%;
+  }
+}
+.page,
+.table-wrap,
+.stage-table,
+.fc-grid-wrap {
+  position: relative; /* contain absolutely positioned .sr-only labels inside scrolled tables */
+}
+@media (max-width: 860px) {
+  .runbar {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 10px 12px;
+  }
+  .run-id {
+    min-width: 0;
+  }
+  .run-id .mono.strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .run-actions {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-content: space-between;
+    flex-wrap: wrap;
+  }
+  .run-actions .btn.primary {
+    order: 2;
+  }
+  .stats {
+    grid-column: 1 / -1;
+    grid-row: 3;
+  }
+}

@@ -167,7 +167,8 @@ export function Dag({ session, index, selected, select }: ViewProps) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [xf, setXf] = useState<Xform | null>(null);
   const [hover, setHover] = useState<{ ti: number; x: number; y: number } | null>(null);
-  const [mode, setMode] = useState<"nodes" | "stages">("nodes");
+  // on a phone the graph is too dense to read: start with the per-stage table
+  const [mode, setMode] = useState<"nodes" | "stages">(() => (typeof window !== "undefined" && window.innerWidth < 700 ? "stages" : "nodes"));
   const drag = useRef<{ x: number; y: number; moved: boolean; start: Xform } | null>(null);
   const t = xf ?? fit(layout, size.w, size.h);
 

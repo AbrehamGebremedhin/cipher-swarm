@@ -75,7 +75,8 @@ function Scrubber({ session }: { session: RunSession }) {
 
   const toT = (clientX: number) => {
     const r = box.current!.getBoundingClientRect();
-    return ((clientX - r.left) / r.width) * dur;
+    const f = (clientX - r.left) / r.width;
+    return (f > 0.995 ? 1 : Math.max(0, f)) * dur; // the last few pixels mean "the end"
   };
 
   const step = Math.max(dur / 200, 0.01);

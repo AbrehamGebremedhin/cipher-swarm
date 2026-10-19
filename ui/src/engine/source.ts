@@ -131,6 +131,8 @@ export class StaticSource implements Source {
 
 /** The live server when one answers, otherwise the static export next to the page. */
 export async function detectSource(): Promise<Source> {
+  // a static build says so (<meta name="swarm-ui-source" content="static">), so it does not probe for a server
+  if (document.querySelector('meta[name="swarm-ui-source"]')?.getAttribute("content") === "static") return new StaticSource();
   try {
     const r = await fetch("api/runs", { cache: "no-store" });
     if (r.ok && (r.headers.get("content-type") ?? "").includes("application/json")) return new ApiSource();

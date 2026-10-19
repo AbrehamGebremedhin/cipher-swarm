@@ -23,8 +23,49 @@ export const href = {
   run: (db: string, run: string) => `#/run/${encodeURIComponent(db)}/${encodeURIComponent(run)}`,
 };
 
+// The route lives in memory and the URL hash mirrors it when the page allows that (deep links, back button).
+// Some embedding frames ignore hash changes, so in-app links are intercepted rather than left to the browser.
+let current = location.hash;
+const routeListeners = new Set<() => void>();
+
 export function go(h: string) {
-  if (location.hash !== h) location.hash = h;
+  if (h === current) return;
+  current = h;
+  try {
+    if (location.hash !== h) history.pushState(null, "", h);
+  } catch {
+    /* frame refuses URL changes: the in-memory route still works */
+  }
+  routeListeners.forEach((f) => f());
+}
+
+function useRoute(): Route {
+  const [route, setRoute] = useState<Route>(() => parseRoute(current));
+  useEffect(() => {
+    const sync = () => setRoute(parseRoute(current));
+    const fromUrl = () => {
+      current = location.hash;
+      sync();
+    };
+    const onClick = (e: MouseEvent) => {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const a = (e.target as Element | null)?.closest?.('a[href^="#/"]');
+      if (!a) return;
+      e.preventDefault();
+      go(a.getAttribute("href")!);
+    };
+    routeListeners.add(sync);
+    window.addEventListener("hashchange", fromUrl);
+    window.addEventListener("popstate", fromUrl);
+    document.addEventListener("click", onClick);
+    return () => {
+      routeListeners.delete(sync);
+      window.removeEventListener("hashchange", fromUrl);
+      window.removeEventListener("popstate", fromUrl);
+      document.removeEventListener("click", onClick);
+    };
+  }, []);
+  return route;
 }
 
 function Logo() {
@@ -40,19 +81,13 @@ function Logo() {
 }
 
 export function App() {
-  const [route, setRoute] = useState<Route>(() => parseRoute(location.hash));
+  const route = useRoute();
   const [source, setSource] = useState<Source | null>(null);
-
-  useEffect(() => {
-    const on = () => setRoute(parseRoute(location.hash));
-    window.addEventListener("hashchange", on);
-    return () => window.removeEventListener("hashchange", on);
-  }, []);
 
   useEffect(() => {
     void detectSource().then((s) => {
       setSource(s);
-      if (s.kind === "static" && !location.hash.startsWith("#/run")) go(href.history());
+      if (s.kind === "static" && !current.startsWith("#/run")) go(href.history());
     });
   }, []);
 

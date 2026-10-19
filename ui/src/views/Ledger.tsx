@@ -323,8 +323,13 @@ function AnchorPanel({ m, anchor, focusI, computedRoot }: { m: RunModel; anchor:
 
 export function Ledger({ session, index, selected, select }: ViewProps) {
   const m = session.model;
-  const focusI = selected?.type === "event" && selected.i <= index ? selected.i : index;
-  const follow = !(selected?.type === "event");
+  // a picked block stays the focus (also after its drawer closes) until the user follows the playhead again
+  const [pick, setPick] = useState<number | null>(null);
+  useEffect(() => {
+    if (selected?.type === "event") setPick(selected.i);
+  }, [selected]);
+  const focusI = pick !== null && pick <= index ? pick : index;
+  const follow = pick === null;
   const visible = m.anchorsAt(index);
   const [anchorNo, setAnchorNo] = useState<number | null>(null);
   const anchor =
@@ -375,6 +380,11 @@ export function Ledger({ session, index, selected, select }: ViewProps) {
             Tamper: edit + re-hash
           </button>
         </div>
+        {pick !== null && (
+          <button className="btn small" onClick={() => setPick(null)} title="Focus the newest event at the playhead again">
+            Follow playhead
+          </button>
+        )}
         <span role="status" className="verify-status small">
           {v.problems === null ? (
             v.running ? (
@@ -406,7 +416,10 @@ export function Ledger({ session, index, selected, select }: ViewProps) {
           index={index}
           focusI={focusI}
           follow={follow || v.tamper !== "off"}
-          onPick={(i) => select({ type: "event", i })}
+          onPick={(i) => {
+            setPick(i);
+            select({ type: "event", i });
+          }}
           problems={v.problems}
           progress={v.running ? v.progress : v.problems ? index + 1 : 0}
           tamper={v.tamper !== "off" ? { i: v.target, mode: v.tamper } : null}
