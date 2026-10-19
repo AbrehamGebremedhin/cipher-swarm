@@ -182,9 +182,11 @@ export function RunView({ session }: { session: RunSession }) {
   }, [session, report, setView]);
 
   const props: ViewProps = { session, index, selected, select, setView };
+  // forecasts and anchors are shown in their own views; tasks, workers and events open the drawer
+  const drawer = selected && (selected.type === "task" || selected.type === "worker" || selected.type === "event");
 
   return (
-    <div className={`run ${selected ? "with-drawer" : ""}`}>
+    <div className={`run ${drawer ? "with-drawer" : ""}`}>
       <RunBar session={session} index={index} onReport={() => setReport(true)} />
       <div className="run-body">
         <section className="stage" aria-label="Views">
@@ -202,10 +204,9 @@ export function RunView({ session }: { session: RunSession }) {
             {view === "forecast" && <ForecastView {...props} />}
           </div>
         </section>
-        <Ticker {...props} />
+        {drawer ? <Drawer {...props} onClose={() => setSelected(null)} /> : <Ticker {...props} />}
       </div>
       <Transport session={session} />
-      {selected && <Drawer {...props} onClose={() => setSelected(null)} />}
       {report && <ReportOverlay session={session} onClose={() => setReport(false)} select={select} setView={setView} />}
     </div>
   );
