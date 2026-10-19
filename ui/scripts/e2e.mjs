@@ -154,8 +154,8 @@ const evAtEnd = Number((await page.locator(".stat-value").nth(4).innerText()).re
 check("playhead at 100% shows every event", evAtEnd === done.events, `${evAtEnd} of ${done.events}`);
 
 // chain verified in the browser
-await page.waitForSelector(".pill.good:has-text('chain verified')", { timeout: 20000 });
-check("chain pill: every hash recomputed in the browser", true);
+await page.waitForSelector(".chain-status.good", { timeout: 20000 });
+check("chain status: every hash recomputed in the browser", true);
 
 // task drawer from the event feed
 await page.click("#tab-dag");
@@ -252,7 +252,7 @@ if (LIVE) {
   check("demo live run started", r.status === 0, (r.stdout || r.stderr).trim().split("\n").pop());
   const p = await newPage();
   await p.goto(`${BASE}/#/live`);
-  await p.waitForSelector(".runbar .pill.live", { timeout: 30000 });
+  await p.waitForSelector(".runbar .mode.live", { timeout: 30000 });
   check("Live auto-attaches to the running swarm", true);
   await p.waitForFunction(() => window.__swarm && window.__swarmScene, null, { timeout: 30000 });
   check("live opens on the 3D stage in story mode, chasing the head", await p.evaluate(() => window.__swarm.timebaseMode === "story" && window.__swarm.clock.chase));
@@ -270,9 +270,9 @@ if (LIVE) {
   await sleep(1500);
   await shot(p, "71-live-workers");
   await p.click("#tab-dag");
-  await p.waitForSelector(".runbar .pill.good:has-text('finished')", { timeout: 240000 });
+  await p.waitForSelector(".runbar .mode.good", { timeout: 240000 });
   check("live run finishes and the stream ends", true);
-  await p.waitForSelector(".pill.good:has-text('chain verified')", { timeout: 30000 });
+  await p.waitForSelector(".chain-status.good", { timeout: 30000 });
   check("live chain verified to the last event", true);
   await shot(p, "72-live-finished");
   const after = await (await fetch(`${BASE}/api/runs`)).json();

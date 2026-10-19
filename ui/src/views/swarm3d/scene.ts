@@ -202,6 +202,24 @@ function glowTexture(): THREE.Texture {
   return t;
 }
 
+/** The floor: a soft pool of light under the swarm that fades into the background at the edges. */
+function floorTexture(): THREE.Texture {
+  const c = document.createElement("canvas");
+  c.width = c.height = 256;
+  const g = c.getContext("2d")!;
+  const grd = g.createRadialGradient(128, 128, 0, 128, 128, 128);
+  grd.addColorStop(0, "rgba(28,28,26,1)");
+  grd.addColorStop(0.55, "rgba(20,20,19,0.9)");
+  grd.addColorStop(1, "rgba(13,13,13,0)");
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 256, 256);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+const HOME_DISTANCE = Math.hypot(4, 38, 78);
+
 interface Station {
   group: THREE.Group;
   ring: THREE.Mesh<THREE.TorusGeometry, THREE.MeshBasicMaterial>;
@@ -242,6 +260,8 @@ export class SceneManager {
   private lines!: Lines;
   private labels!: LabelPool;
   private glowTex = glowTexture();
+  private floorMap = floorTexture();
+  private userMoved = false;
   private col: Record<string, THREE.Color> = {};
   private wcol: string[] = [];
   private mat4 = new THREE.Matrix4();
@@ -281,6 +301,7 @@ export class SceneManager {
     this.controls.autoRotateSpeed = 0.35;
     this.controls.addEventListener("start", () => {
       this.controls.autoRotate = false;
+      this.userMoved = true;
     });
 
     for (const k of ["--done", "--pending", "--warning", "--serious", "--critical", "--faint", "--w7", "--accent", "--text-1", "--text-2", "--good"]) this.col[k] = new THREE.Color(token(k));
@@ -313,9 +334,24 @@ export class SceneManager {
   }
 
   resetView() {
+    this.userMoved = false;
     this.camera.position.set(4, 40, 72);
     this.controls.target.set(0, 2, -6);
+    this.fitDistance();
     this.controls.update();
+  }
+
+  /** The home camera frames every station at 16:9; a taller viewport (a phone) pulls it back so none fall off the sides. */
+  private fitDistance() {
+    const k = Math.min(2.4, Math.max(1, 1.55 / this.camera.aspect));
+    const off = this.camera.position.clone().sub(this.controls.target);
+    off.setLength(HOME_DISTANCE * k);
+    this.camera.position.copy(this.controls.target).add(off);
+    const fog = this.scene.fog as THREE.Fog | null;
+    if (fog) {
+      fog.near = 70 * k;
+      fog.far = 170 * k;
+    }
   }
 
   dispose() {
@@ -333,6 +369,7 @@ export class SceneManager {
       else mat?.dispose?.();
     });
     this.glowTex.dispose();
+    this.floorMap.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
     this.labels2d.domElement.remove();
@@ -343,21 +380,23 @@ export class SceneManager {
     const s = this.scene;
     s.background = new THREE.Color(token("--bg"));
     s.fog = new THREE.Fog(token("--bg"), 70, 170);
-    s.add(new THREE.HemisphereLight(0xc8d8ff, 0x0b0b0b, 0.9));
-    const sun = new THREE.DirectionalLight(0xffffff, 1.4);
+    s.add(new THREE.HemisphereLight(0xc8d8ff, 0x0b0b0b, 1.0));
+    const sun = new THREE.DirectionalLight(0xffffff, 1.8);
     sun.position.set(20, 40, 25);
     s.add(sun);
 
-    const floor = new THREE.Mesh(new THREE.CircleGeometry(60, 96), new THREE.MeshStandardMaterial({ color: 0x111110, roughness: 1 }));
+    const floor = new THREE.Mesh(new THREE.CircleGeometry(60, 96), new THREE.MeshBasicMaterial({ map: this.floorMap, transparent: true, depthWrite: false }));
     floor.rotation.x = -Math.PI / 2;
     s.add(floor);
-    const grid = new THREE.PolarGridHelper(58, 24, 10, 96, 0x24241f, 0x1b1b19);
+    const grid = new THREE.PolarGridHelper(52, 12, 5, 96, 0x1d1d1b, 0x1a1a18);
     grid.position.y = 0.01;
+    (grid.material as THREE.LineBasicMaterial).transparent = true;
+    (grid.material as THREE.LineBasicMaterial).opacity = 0.7;
     s.add(grid);
     const disc = new THREE.Mesh(new THREE.CylinderGeometry(17.5, 17.8, 0.18, 96), new THREE.MeshStandardMaterial({ color: 0x1a1a19, roughness: 0.9 }));
     disc.position.y = 0.09;
     s.add(disc);
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(17.7, 0.05, 8, 160), new THREE.MeshBasicMaterial({ color: token("--accent"), transparent: true, opacity: 0.35 }));
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(17.7, 0.05, 8, 160), new THREE.MeshBasicMaterial({ color: token("--accent"), transparent: true, opacity: 0.22 }));
     rim.rotation.x = Math.PI / 2;
     rim.position.y = 0.2;
     s.add(rim);
@@ -366,7 +405,7 @@ export class SceneManager {
     const spine = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 22, 8), new THREE.MeshBasicMaterial({ color: token("--w7"), transparent: true, opacity: 0.25 }));
     spine.position.set(CHAIN_CENTER.x, 11, CHAIN_CENTER.z);
     s.add(spine);
-    this.chain = new THREE.InstancedMesh(new THREE.BoxGeometry(1.15, 0.62, 0.62), new THREE.MeshStandardMaterial({ roughness: 0.4, metalness: 0.2 }), CHAIN_VISIBLE);
+    this.chain = new THREE.InstancedMesh(new THREE.BoxGeometry(1.15, 0.62, 0.62), new THREE.MeshStandardMaterial({ roughness: 0.5, metalness: 0.1 }), CHAIN_VISIBLE);
     this.chain.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.chain.count = 0;
     this.chain.frustumCulled = false;
@@ -412,8 +451,9 @@ export class SceneManager {
     const anchors = this.host.session.model.anchors;
     if (anchors.length === this.beaconAnchors) return;
     this.beaconAnchors = anchors.length;
-    const net = anchors.find((a) => a.mirror_url) ? "Hedera Consensus Service" : "Ledger (local HCS look-alike)";
-    this.beaconLabel.textContent = `${net}${anchors[0] ? ` · topic ${anchors[0].topic_id}` : " · no anchor yet"}`;
+    const net = anchors.find((a) => a.mirror_url) ? "Hedera" : "Ledger";
+    this.beaconLabel.textContent = `${net} · ${anchors[0] ? `topic ${anchors[0].topic_id}` : "no anchor yet"}`;
+    this.beaconLabel.title = anchors.find((a) => a.mirror_url) ? "Hedera Consensus Service" : "Local ledger that mimics the Hedera Consensus Service";
   }
 
   /** Pool and stations follow the model as a live run adds tasks and workers. */
@@ -425,7 +465,7 @@ export class SceneManager {
       this.pool.removeFromParent();
       this.pool.dispose();
     }
-    this.pool = new THREE.InstancedMesh(new THREE.BoxGeometry(0.34, 0.34, 0.34), new THREE.MeshStandardMaterial({ roughness: 0.55, metalness: 0.05 }), Math.max(1, m.tasks.length));
+    this.pool = new THREE.InstancedMesh(new THREE.BoxGeometry(0.46, 0.46, 0.46), new THREE.MeshStandardMaterial({ roughness: 0.6, metalness: 0 }), Math.max(1, m.tasks.length));
     this.pool.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.pool.frustumCulled = false;
     this.pool.userData.kind = "pool";
@@ -466,8 +506,14 @@ export class SceneManager {
       const el = document.createElement("div");
       el.className = "l3d station";
       el.style.setProperty("--c", color);
+      const name = document.createElement("span");
+      name.className = "st-name";
+      name.textContent = m.workers[w];
+      const task = document.createElement("span");
+      task.className = "st-task";
+      el.append(name, task);
       const label = new CSS2DObject(el);
-      label.position.set(0, -0.6, 0);
+      label.position.set(0, 0, 3.6); // just in front of the platform, toward the camera
       g.add(label);
       this.scene.add(g);
       this.stations.push({ group: g, ring, core, cradle, glow, label, labelEl: el, labelText: "", pos: { x: p.x, y: 0, z: p.z }, color });
@@ -482,6 +528,7 @@ export class SceneManager {
     this.labels2d.setSize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    if (!this.userMoved) this.fitDistance();
   }
 
   // ------------------------------------------------------------------ picking
@@ -624,9 +671,9 @@ export class SceneManager {
       (st.glow.material as THREE.SpriteMaterial).opacity = 0.18 + 0.5 * e;
       tokens.set(w, 0);
       const t = ti >= 0 ? m.tasks[ti] : null;
-      const text = `${m.workers[w]}\n${t ? `${t.role} · ${[sym(t.symbol ?? t.cell?.split(":")[0]), t.topic ?? t.qtype ?? t.method ?? ""].filter(Boolean).join(" ")}` : "idle"}`;
+      const text = t ? `${t.role} · ${[sym(t.symbol ?? t.cell?.split(":")[0]), t.topic ?? t.qtype ?? t.method ?? ""].filter(Boolean).join(" ")}` : "";
       if (text !== st.labelText) {
-        st.labelEl.textContent = text;
+        (st.labelEl.lastChild as HTMLElement).textContent = text;
         st.labelText = text;
       }
     }
@@ -707,7 +754,7 @@ export class SceneManager {
       sc.setScalar(fresh ? 1.25 : 1 - Math.min(0.35, j / 400));
       this.mat4.compose(V(p), q, sc);
       this.chain.setMatrixAt(j, this.mat4);
-      const c = covered(e) ? this.tmpC.set(token("--w7")) : this.tmpC.set(fresh ? token("--text-1") : "#8a8a86");
+      const c = covered(e) ? this.tmpC.set(token("--w7")) : this.tmpC.set(fresh ? token("--text-1") : "#b2b1ab");
       if (fresh) c.lerp(this.col["--good"], 0.25 + 0.25 * Math.sin(now / 200));
       this.chain.setColorAt(j, c.multiplyScalar(j > 60 ? 0.6 : 1));
       if (j > 0) {
@@ -723,7 +770,7 @@ export class SceneManager {
     this.chainLinks.geometry.setDrawRange(0, Math.max(0, n - 1) * 2);
     if (i >= 0) {
       const hp = chainPos(0);
-      this.labels.put({ x: hp.x, y: hp.y - 1.3, z: hp.z }, `#${m.seq[i]} · ${m.kindName(i).replace("_", " ")} · ${h8(m.h[i])}`, "chain-head");
+      this.labels.put({ x: hp.x, y: hp.y - 1.3, z: hp.z }, `#${m.seq[i]} · ${m.kindName(i).replace("_", " ")}`, "chain-head");
     }
     // one disc per committed anchor orbits the beacon
     while (this.beaconDiscs.length < anchors.length) {

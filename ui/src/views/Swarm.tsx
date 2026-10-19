@@ -18,10 +18,10 @@ const KIND_TO_EVENT: Partial<Record<BeatKind, string>> = {
 function Narration({ props }: { props: ViewProps }) {
   const { session, index, select } = props;
   const m = session.model;
-  const items = useMemo(() => recentCaptions(m, session.director, index, 7), [m, session.director, index, session.version]); // eslint-disable-line react-hooks/exhaustive-deps
+  const items = useMemo(() => recentCaptions(m, session.director, index, 5), [m, session.director, index, session.version]); // eslint-disable-line react-hooks/exhaustive-deps
   // screen readers hear the newest step, at most every few seconds, so playback does not flood them
   const [spoken, setSpoken] = useState("");
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(() => window.innerWidth >= 860); // phones start on the newest line only
   const last = useRef(0);
   useEffect(() => {
     const now = Date.now();
@@ -34,16 +34,18 @@ function Narration({ props }: { props: ViewProps }) {
     <div className={`narration ${open ? "" : "collapsed"}`} aria-label="What the swarm is doing">
       <div className="nar-head">
         <span className="kicker">What's happening</span>
-        <button className="btn small ghost" onClick={() => setOpen(!open)} aria-expanded={open}>
-          {open ? "Hide" : "Show"}
+        <button className="btn icon ghost nar-toggle" onClick={() => setOpen(!open)} aria-expanded={open} aria-label={open ? "Show only the newest step" : "Show recent steps"} title={open ? "Show only the newest step" : "Show recent steps"}>
+          <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+            <path d={open ? "M3.5 8.5 7 5l3.5 3.5" : "M3.5 5.5 7 9l3.5-3.5"} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
         </button>
       </div>
       <ol>
         {items.map((x, k) => (
-          <li key={x.i} style={{ opacity: 1 - k * 0.12 }}>
-            <button className="nar-row" onClick={() => (m.task[x.i] >= 0 ? select({ type: "task", ti: m.task[x.i] }) : select({ type: "event", i: x.i }))}>
+          <li key={x.i} style={{ opacity: 1 - k * 0.14 }}>
+            <button className="nar-row" title={x.text} onClick={() => (m.task[x.i] >= 0 ? select({ type: "task", ti: m.task[x.i] }) : select({ type: "event", i: x.i }))}>
               <span className={`kind ${kindClass(KIND_TO_EVENT[x.kind] ?? "other")}`} aria-hidden="true" />
-              <span>{x.text}</span>
+              <span className="nar-text">{x.text}</span>
             </button>
           </li>
         ))}
