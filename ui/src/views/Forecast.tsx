@@ -268,7 +268,7 @@ export function ForecastView(props: ViewProps) {
                             {f.routed_to_ai && <i className="ai" aria-hidden="true" />}
                           </button>
                         ) : (
-                          <span className={`fc-cell empty ${v === "claimed" ? "running" : ""}`} aria-label={`${s} ${q}: ${v ?? "not planned"}`}>
+                          <span className={`fc-cell blank ${v === "claimed" ? "running" : ""}`} aria-label={`${s} ${q}: ${v ?? "not planned"}`}>
                             {v === "claimed" ? "…" : ""}
                           </span>
                         )}
@@ -294,7 +294,10 @@ export function ForecastView(props: ViewProps) {
               }}
             />
           ) : (
-            <div className="card pad muted">Forecasts appear here as the forecasters finish. Each is a probability for a yes/no question, scored later against what happened.</div>
+            <div className="note-card">
+              <div className="kicker">No forecast yet</div>
+              <p className="small dim">Forecasts appear here as the forecasters finish. Each is a probability for a yes/no question, scored later against what happened. Pick a filled cell to see how its number was made.</p>
+            </div>
           )}
         </div>
       </div>

@@ -53,14 +53,14 @@ export function Lanes({ session, index, selected, select }: ViewProps) {
     const top = 6;
     // axis + gridlines
     const ticks = x.ticks(Math.max(2, Math.floor(plotW / 110)));
-    ctx.font = `400 11px ${token("--font-mono")}`;
+    ctx.font = `400 10.5px ${token("--font-mono")}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
     for (const tk of ticks) {
       const px = Math.round(x(tk)) + 0.5;
-      ctx.fillStyle = token("--grid");
+      ctx.fillStyle = "rgba(255,255,255,0.045)";
       ctx.fillRect(px, top, 1, order.length * laneH);
-      ctx.fillStyle = token("--muted");
+      ctx.fillStyle = token("--faint");
       ctx.fillText(fmtClock(tk), px, top + order.length * laneH + 8);
     }
     ctx.fillStyle = token("--baseline");
@@ -257,11 +257,13 @@ export function Lanes({ session, index, selected, select }: ViewProps) {
                 onClick={() => select({ type: "worker", w })}
                 aria-label={`Worker ${m.workers[w]}: ${done} tasks done${t ? `, running ${t.idem_key}` : ", idle"}`}
               >
-                <span className="wchip strong" style={{ ["--c" as string]: `var(${vars[w]})`, color: "var(--text-1)" }}>
-                  {m.workers[w]}
+                <span className="ll-head">
+                  <span className="wchip strong" style={{ ["--c" as string]: `var(${vars[w]})`, color: "var(--text-1)" }}>
+                    {m.workers[w]}
+                  </span>
+                  <span className="small muted num">{done} done</span>
                 </span>
-                <span className="small muted num">{done} done</span>
-                {laneH > 44 && <span className="small dim ellipsis">{t ? `${roleLabel(t.role)} · ${taskLabel(t)}` : "idle"}</span>}
+                {laneH > 34 && t && <span className="small muted ellipsis">{`${roleLabel(t.role)} · ${taskLabel(t)}`}</span>}
               </button>
             );
           })}

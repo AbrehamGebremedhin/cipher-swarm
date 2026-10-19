@@ -196,8 +196,13 @@ export function CalibrationPanel({ source, scoreboards, defaultScores }: { sourc
                 {q.n ? (
                   <>
                     <div className={`pill ${verdictTone(q.verdict)}`}>{q.verdict}</div>
-                    <div className="small num">
-                      model {q.model_brier?.toFixed(4)} · base rate {q.causal_base_rate_brier?.toFixed(4)}
+                    <div className="vd-nums small" title="Brier score, lower is better">
+                      <span>
+                        <span className="muted">model</span> <span className="num">{q.model_brier?.toFixed(4)}</span>
+                      </span>
+                      <span>
+                        <span className="muted">base rate</span> <span className="num">{q.causal_base_rate_brier?.toFixed(4)}</span>
+                      </span>
                     </div>
                     <div className="tiny muted num">
                       n={fmtNum(q.n)} over {q.cutoffs} cut-offs · {q.positives} yes

@@ -243,7 +243,7 @@ export function Dag({ session, index, selected, select }: ViewProps) {
       ctx.scale(s, s);
       // column bands
       lay.columns.forEach((c, ci) => {
-        ctx.fillStyle = ci % 2 ? "rgba(255,255,255,0.018)" : "rgba(255,255,255,0.035)";
+        ctx.fillStyle = ci % 2 ? "rgba(255,255,255,0.012)" : "rgba(255,255,255,0.026)";
         ctx.fillRect(c.x0 - 6, 50, c.x1 - c.x0 + 12, lay.height - 50);
       });
       ctx.fillStyle = token("--baseline");
@@ -328,29 +328,37 @@ export function Dag({ session, index, selected, select }: ViewProps) {
       // screen-space text: column headers and row labels
       ctx.textBaseline = "middle";
       ctx.font = `600 11px ${token("--font-ui")}`;
+      // narrow columns put their label on one of two staggered lines, left to right, wherever it does not collide
+      const lanes: [number, number][][] = [[], []];
+      const free = (lane: number, x0: number, x1: number) => lanes[lane].every(([a, b]) => x1 < a - 8 || x0 > b + 8);
+      const base = ty + 46 * s;
       for (const c of lay.columns) {
         const cx = tx + ((c.x0 + c.x1) / 2) * s;
         if (cx < -40 || cx > L.size.w + 40) continue;
         const colPx = (c.x1 - c.x0 + 12) * s;
-        const base = ty + 46 * s;
+        const w = ctx.measureText(c.label).width;
         ctx.fillStyle = token("--text-2");
-        if (ctx.measureText(c.label).width + 6 <= colPx) {
-          ctx.textAlign = "center";
+        ctx.textAlign = "center";
+        if (w + 6 <= colPx) {
           ctx.fillText(c.label, cx, base - (c.sub ? 14 : 4));
+          let span = w;
           if (c.sub) {
             ctx.font = `400 10px ${token("--font-ui")}`;
             ctx.fillStyle = token("--muted");
             const sub = ctx.measureText(c.sub).width + 6 <= colPx ? c.sub : c.sub.split(" ")[0];
+            span = Math.max(span, ctx.measureText(sub).width);
             ctx.fillText(sub, cx, base - 2);
             ctx.font = `600 11px ${token("--font-ui")}`;
           }
+          lanes[0].push([cx - span / 2, cx + span / 2]);
+          lanes[1].push([cx - span / 2, cx + span / 2]);
         } else {
-          ctx.save();
-          ctx.translate(cx, base);
-          ctx.rotate(-Math.PI / 4);
-          ctx.textAlign = "left";
-          ctx.fillText(c.label, 0, 0);
-          ctx.restore();
+          const x0 = cx - w / 2;
+          const x1 = cx + w / 2;
+          const lane = free(0, x0, x1) ? 0 : free(1, x0, x1) ? 1 : -1;
+          if (lane < 0) continue; // the column's tooltip and the Stages table still name it
+          ctx.fillText(c.label, cx, lane ? base - 16 : base - 3);
+          lanes[lane].push([x0, x1]);
         }
       }
       const rowPx = ROW * s;

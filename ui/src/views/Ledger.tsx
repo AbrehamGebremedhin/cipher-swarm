@@ -43,8 +43,11 @@ function AnchorStrip({ m, index, focusI, selectedAnchor, onAnchor }: { m: RunMod
   const n = Math.max(1, m.length);
   const visible = m.anchorsAt(index);
   const lastTo = visible.length ? m.indexOfSeq(visible[visible.length - 1].to_seq) + 1 : 0;
+  const [box, size] = useSize<HTMLDivElement>();
+  // a segment carries its label only when the label fits inside it (about 6.6 px per character at 11.5 px)
+  const fits = (count: number, text: string) => (count / n) * size.w >= text.length * 6.6 + 14;
   return (
-    <div className="anchor-strip" aria-label="Anchored ranges">
+    <div className="anchor-strip" aria-label="Anchored ranges" ref={box}>
       {m.anchors.map((a) => {
         const from = m.indexOfSeq(a.from_seq) + 1;
         const to = m.indexOfSeq(a.to_seq) + 1;
@@ -58,15 +61,17 @@ function AnchorStrip({ m, index, focusI, selectedAnchor, onAnchor }: { m: RunMod
             disabled={!on}
             title={on ? `Anchor #${a.anchor_no} (${a.kind}): events ${a.from_seq + 1}–${a.to_seq}` : "not anchored yet at the playhead"}
           >
-            <span>
-              #{a.anchor_no} {a.kind} · {fmtNum(a.n)}
-            </span>
+            {on && fits(to - from, `#${a.anchor_no} ${a.kind} · ${fmtNum(a.n)}`) && (
+              <span>
+                #{a.anchor_no} {a.kind} · {fmtNum(a.n)}
+              </span>
+            )}
           </button>
         );
       })}
       {index + 1 > lastTo && (
         <div className="as-tail" style={{ left: `${(lastTo / n) * 100}%`, width: `${((index + 1 - lastTo) / n) * 100}%` }} title="Recorded but not anchored yet">
-          <span>unanchored {fmtNum(index + 1 - lastTo)}</span>
+          {fits(index + 1 - lastTo, `unanchored ${fmtNum(index + 1 - lastTo)}`) && <span>unanchored {fmtNum(index + 1 - lastTo)}</span>}
         </div>
       )}
       <div className="as-future" style={{ left: `${((index + 1) / n) * 100}%`, right: 0 }} />
@@ -463,9 +468,12 @@ export function Ledger({ session, index, selected, select }: ViewProps) {
         {anchor ? (
           <AnchorPanel m={m} anchor={anchor} focusI={focusI} computedRoot={v.roots[anchor.anchor_no]} />
         ) : (
-          <div className="empty small">
-            <p className="muted">
-              {m.anchors.length ? "No anchor yet at the playhead: events so far are hash-chained but not committed to the ledger." : "This run has no ledger anchors (it ran with --no-ledger). The hash chain is still verifiable."}
+          <div className="note-card centered">
+            <div className="kicker">{m.anchors.length ? "No anchor yet" : "No ledger anchors"}</div>
+            <p className="small dim">
+              {m.anchors.length
+                ? "Events so far are hash-chained but not yet committed to the ledger. The first anchor appears in the strip above when the playhead reaches it."
+                : "This run ran with --no-ledger, so nothing was anchored. The hash chain is still verifiable."}
             </p>
           </div>
         )}

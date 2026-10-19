@@ -1014,6 +1014,7 @@ table.data th.r {
     border-left: 0;
     border-top: 1px solid var(--border);
   }
+  /* transport: controls on one row, the scrubber full width below */
   .transport {
     flex-wrap: wrap;
     gap: 8px;
@@ -1025,16 +1026,51 @@ table.data th.r {
     flex-basis: 100%;
     height: 34px;
   }
-  .legend-mini {
+  .transport .clock {
+    min-width: 0;
+  }
+  .transport .clock .muted {
     display: none;
   }
+  .tp-left,
+  .tp-right {
+    gap: 8px;
+  }
+  .tp-right {
+    margin-left: auto;
+  }
+  /* tab row: tabs scroll sideways; the view's controls get their own scrollable row below */
+  .tabrow {
+    flex-wrap: wrap;
+    height: auto;
+    gap: 0 8px;
+    padding: 0 8px;
+  }
   .view-tabs {
+    flex: 1 1 100%;
+    min-width: 0;
+    height: 42px;
     overflow-x: auto;
-    padding: 6px 8px 0;
+    scrollbar-width: none;
   }
   .view-tabs button {
-    padding: 8px 10px 10px;
-    white-space: nowrap;
+    padding: 0 10px;
+  }
+  .tab-tools {
+    flex: 1;
+    justify-content: flex-start;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 6px 0;
+  }
+  .tab-tools:empty {
+    display: none;
+  }
+  .tb-note {
+    display: none;
+  }
+  .feed-toggle {
+    margin: 6px 0;
   }
   .drawer {
     width: 100%;
@@ -1181,6 +1217,11 @@ table.data th.r {
 .lane-label > span {
   max-width: 100%;
 }
+.ll-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
 .lane-label:hover,
 .lane-label.on {
   background: var(--surface-3);
@@ -1308,8 +1349,8 @@ table.data th.r {
   width: 150px;
   height: 104px;
   border-radius: var(--r-2);
-  border: 1px solid var(--border);
-  background: var(--surface-2);
+  border: 1px solid transparent;
+  background: var(--surface-1);
   padding: 8px 10px;
   display: grid;
   gap: 3px;
@@ -1319,7 +1360,7 @@ table.data th.r {
   transition: border-color var(--t-fast) var(--ease), background var(--t-med) var(--ease), transform var(--t-fast) var(--ease);
 }
 .block:hover {
-  border-color: var(--border-strong);
+  border-color: var(--border);
   transform: translateY(-1px);
 }
 .block.focus {
@@ -1327,7 +1368,7 @@ table.data th.r {
   box-shadow: 0 0 0 1px var(--text-1);
 }
 .block.ok {
-  background: linear-gradient(180deg, rgba(12, 163, 12, 0.08), var(--surface-2) 60%);
+  background: linear-gradient(180deg, rgba(12, 163, 12, 0.07), var(--surface-1) 60%);
 }
 .block.broken {
   border-color: var(--critical);
@@ -1353,7 +1394,22 @@ table.data th.r {
   gap: 6px;
 }
 .b-hash {
-  font-size: 11px;
+  font-size: 10.5px;
+  color: var(--text-2);
+}
+.note-card {
+  max-width: 560px;
+  padding: 14px 16px;
+  border-radius: var(--r-3);
+  background: var(--surface-1);
+  display: grid;
+  gap: 6px;
+}
+.note-card p {
+  margin: 0;
+}
+.note-card.centered {
+  margin: 20px auto 0;
 }
 .b-mark {
   position: absolute;
@@ -1520,7 +1576,7 @@ dl.facts .contents {
     opacity: 0;
   }
 }
-.fc-cell.empty {
+.fc-cell.blank {
   background: var(--surface-1);
   border: 1px dashed var(--surface-4);
   color: var(--muted);
@@ -1711,6 +1767,14 @@ dl.facts .contents {
   display: grid;
   gap: 6px;
   justify-items: start;
+}
+.vd-nums {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+}
+.vd-nums > span {
+  white-space: nowrap;
 }
 .diffplot {
   width: 100%;
