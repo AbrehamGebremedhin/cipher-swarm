@@ -194,6 +194,24 @@ await shot(page, "31-ledger-tampered");
 await page.click("button:has-text('Undo tamper')");
 await page.waitForSelector(".verify-status .pill.good", { timeout: 30000 });
 
+// anchor strip: every drawn label sits inside its own segment and none overlap, at a few playhead points
+{
+  let worst = "";
+  for (const f of [0.5, 0.92, 1]) {
+    await scrub(page, f);
+    await sleep(300);
+    const bad = await page.evaluate(() => {
+      const spans = [...document.querySelectorAll(".anchor-strip span")].map((s) => ({ r: s.getBoundingClientRect(), p: s.parentElement.getBoundingClientRect(), t: s.textContent }));
+      for (const x of spans) if (x.r.left < x.p.left - 1 || x.r.right > x.p.right + 1) return `"${x.t}" spills out of its segment`;
+      for (let i = 0; i < spans.length; i++)
+        for (let j = i + 1; j < spans.length; j++) if (spans[i].r.right > spans[j].r.left && spans[j].r.right > spans[i].r.left) return `"${spans[i].t}" overlaps "${spans[j].t}"`;
+      return "";
+    });
+    if (bad) worst = `at ${f * 100}%: ${bad}`;
+  }
+  check("ledger anchor-strip labels never overlap or spill", !worst, worst);
+}
+
 // forecast detail
 if (done.forecast) {
   await page.click("#tab-forecast");
@@ -212,6 +230,21 @@ const matched = await page.locator(".report .pill.good:has-text('matches the anc
 check("final report: digests match the final anchor", matched >= 3, `${matched} matched`);
 await shot(page, "50-report");
 await page.keyboard.press("Escape");
+
+// the feed toggle hides the event feed and the choice survives a reload
+{
+  await sleep(300);
+  const had = (await page.locator(".ticker").count()) === 1;
+  await page.click(".feed-toggle");
+  const hidden = (await page.locator(".ticker").count()) === 0;
+  await page.reload();
+  await page.waitForSelector(".tabrow");
+  await sleep(800);
+  const stillHidden = (await page.locator(".ticker").count()) === 0;
+  await page.click(".feed-toggle");
+  const back = (await page.locator(".ticker").count()) === 1;
+  check("feed toggle hides the feed and is remembered across a reload", had && hidden && stillHidden && back, `${had}/${hidden}/${stillHidden}/${back}`);
+}
 
 // frame rate while the DAG plays
 await page.click("#tab-dag");
