@@ -1,6 +1,6 @@
 import { memo } from "react";
 import { workerVars } from "../engine/colors";
-import { fmtClock, h8, roleLabel, taskLabel } from "../engine/format";
+import { fmtClock, fmtNum, h8, roleLabel, taskLabel } from "../engine/format";
 import type { RunModel } from "../engine/indexes";
 import type { ViewProps } from "./RunView";
 
@@ -53,35 +53,94 @@ export function eventSummary(m: RunModel, i: number): string {
   return "";
 }
 
+/** A display row: one event, or a burst of consecutive task submissions folded into one line. */
+type Item = { i: number; n: number };
+
+/** Walk back from the playhead, folding runs of 3+ consecutive submissions (a planner fans out
+ * hundreds of tasks in one transaction, which would otherwise fill the feed). */
+function collect(m: RunModel, index: number): Item[] {
+  const out: Item[] = [];
+  let i = index;
+  while (i >= 0 && out.length < ROWS) {
+    if (m.kindName(i) === "task_submitted") {
+      let j = i;
+      while (j > 0 && m.kindName(j - 1) === "task_submitted") j--;
+      if (i - j + 1 >= 3) {
+        out.push({ i: j, n: i - j + 1 });
+        i = j - 1;
+        continue;
+      }
+    }
+    out.push({ i, n: 1 });
+    i--;
+  }
+  return out;
+}
+
+function Worker({ m, w, vars }: { m: RunModel; w: number; vars: string[] }) {
+  return w >= 0 ? (
+    <span className="wchip" style={{ ["--c" as string]: `var(${vars[w]})` }}>
+      {m.workers[w]}
+    </span>
+  ) : null;
+}
+
 const Row = memo(function Row({ m, i, vars, onClick }: { m: RunModel; i: number; vars: string[]; onClick: (i: number) => void }) {
   const k = m.kindName(i);
   const ti = m.task[i];
   const t = ti >= 0 ? m.tasks[ti] : null;
-  const w = m.worker[i];
+  const label = KIND_LABEL[k] ?? k;
+  const detail = eventSummary(m, i);
+  const what = t ? `${roleLabel(t.role)} ${taskLabel(t)}` : k === "run_created" ? "swarm" : "run";
   return (
     <li>
-      <button className="tick-row" onClick={() => onClick(i)} aria-label={`Event ${m.seq[i]}: ${KIND_LABEL[k] ?? k}${t ? ` ${t.idem_key}` : ""}`}>
-        <span className="num muted seq">{m.seq[i]}</span>
-        <span className="num muted">{fmtClock(m.t[i])}</span>
-        <span className={`kind ${kindClass(k)}`}>{KIND_LABEL[k] ?? k}</span>
-        {w >= 0 ? (
-          <span className="wchip" style={{ ["--c" as string]: `var(${vars[w]})` }}>
-            {m.workers[w]}
-          </span>
-        ) : (
-          <span className="wchip none">—</span>
-        )}
-        <span className="what">
-          {t ? (
-            <>
-              <span className="strong">{roleLabel(t.role)}</span> <span className="dim">{taskLabel(t)}</span>
-            </>
-          ) : (
-            <span className="dim">{k === "run_created" ? "swarm" : "run"}</span>
-          )}
-          <span className="detail muted">{eventSummary(m, i)}</span>
+      <button
+        className="tick-row"
+        onClick={() => onClick(i)}
+        title={`#${m.seq[i]} · ${label} · ${what}${detail ? ` · ${detail}` : ""}\nhash ${h8(m.h[i])}`}
+        aria-label={`Event ${m.seq[i]}: ${label}${t ? ` ${t.idem_key}` : ""}`}
+      >
+        <span className={`kind ${kindClass(k)}`}>{label}</span>
+        <span className="tr-meta">
+          <Worker m={m} w={m.worker[i]} vars={vars} />
+          <span className="num muted">{fmtClock(m.t[i])}</span>
         </span>
-        <span className="mono faint hash">{h8(m.h[i])}</span>
+        <span className="what">
+          <span className="strong">{what}</span>
+          {detail && <span className="muted"> {detail}</span>}
+        </span>
+      </button>
+    </li>
+  );
+});
+
+const Burst = memo(function Burst({ m, i, n, vars, onClick }: { m: RunModel; i: number; n: number; vars: string[]; onClick: (i: number) => void }) {
+  const roles = new Map<string, number>();
+  for (let j = i; j < i + n; j++) {
+    const ti = m.task[j];
+    if (ti >= 0) {
+      const r = roleLabel(m.tasks[ti].role);
+      roles.set(r, (roles.get(r) ?? 0) + 1);
+    }
+  }
+  const mix = [...roles].map(([r, c]) => `${fmtNum(c)} ${r}`).join(" · ");
+  return (
+    <li>
+      <button
+        className="tick-row burst"
+        onClick={() => onClick(i)}
+        title={`#${m.seq[i]}–${m.seq[i + n - 1]} · ${fmtNum(n)} tasks submitted${mix ? `\n${mix}` : ""}`}
+        aria-label={`Events ${m.seq[i]} to ${m.seq[i + n - 1]}: ${n} tasks submitted`}
+      >
+        <span className="kind k-other">submitted</span>
+        <span className="tr-meta">
+          <Worker m={m} w={m.worker[i]} vars={vars} />
+          <span className="num muted">{fmtClock(m.t[i + n - 1])}</span>
+        </span>
+        <span className="what">
+          <span className="strong">+{fmtNum(n)} tasks planned</span>
+          {mix && <span className="muted"> {mix}</span>}
+        </span>
       </button>
     </li>
   );
@@ -90,9 +149,7 @@ const Row = memo(function Row({ m, i, vars, onClick }: { m: RunModel; i: number;
 export function Ticker({ session, index, select }: ViewProps) {
   const m = session.model;
   const vars = workerVars(m.workers);
-  const from = Math.max(0, index - ROWS + 1);
-  const rows: number[] = [];
-  for (let i = index; i >= from; i--) rows.push(i);
+  const items = collect(m, index);
   const onClick = (i: number) => select(m.task[i] >= 0 ? { type: "task", ti: m.task[i] } : { type: "event", i });
   return (
     <aside className="ticker" aria-label="Event feed">
@@ -102,11 +159,11 @@ export function Ticker({ session, index, select }: ViewProps) {
           seq {index >= 0 ? m.seq[index] : 0} / {m.length ? m.seq[m.length - 1] : 0}
         </span>
       </div>
-      <ol className="ticker-list" reversed>
-        {rows.map((i) => (
-          <Row key={i} m={m} i={i} vars={vars} onClick={onClick} />
-        ))}
-        {!rows.length && <li className="muted small pad">No events yet.</li>}
+      <ol className="ticker-list">
+        {items.map((x) =>
+          x.n > 1 ? <Burst key={`b${x.i}`} m={m} i={x.i} n={x.n} vars={vars} onClick={onClick} /> : <Row key={x.i} m={m} i={x.i} vars={vars} onClick={onClick} />,
+        )}
+        {!items.length && <li className="muted small pad">No events yet.</li>}
       </ol>
     </aside>
   );

@@ -293,19 +293,19 @@
 }
 .tick-row {
   display: grid;
-  grid-template-columns: 40px 52px 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   grid-template-areas:
-    "seq time kind worker"
-    "what what what hash";
-  gap: 2px 8px;
+    "head worker"
+    "what what";
+  gap: 1px 8px;
   width: 100%;
   text-align: left;
   border: 0;
   background: transparent;
-  padding: 7px 12px;
+  padding: 5px 12px;
   cursor: pointer;
   font-size: 12px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  line-height: 16px;
 }
 .tick-row:hover {
   background: var(--surface-3);
@@ -321,31 +321,32 @@
     background: transparent;
   }
 }
-.tick-row .seq {
-  grid-area: seq;
-}
 .tick-row .kind {
-  grid-area: kind;
+  grid-area: head;
   justify-self: start;
 }
-.tick-row .wchip {
+.tick-row .tr-meta {
   grid-area: worker;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tick-row .tr-meta .num {
+  font-size: 11px;
 }
 .tick-row .what {
   grid-area: what;
-  display: flex;
-  flex-direction: column;
   min-width: 0;
-}
-.tick-row .what > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--text-1);
 }
-.tick-row .hash {
-  grid-area: hash;
-  align-self: end;
-  font-size: 11px;
+.tick-row .what .strong {
+  font-weight: 500;
+}
+.tick-row.burst .what .strong {
+  color: var(--text-2);
 }
 .kind {
   display: inline-flex;
@@ -1005,6 +1006,9 @@ table.data th.r {
   .run-body {
     grid-template-columns: 1fr;
     grid-template-rows: 1fr 30%;
+  }
+  .run.side-none .run-body {
+    grid-template-rows: 1fr;
   }
   .ticker {
     border-left: 0;
@@ -1776,7 +1780,9 @@ dl.facts .contents {
   .runbar {
     display: grid;
     grid-template-columns: 1fr auto;
-    gap: 10px 12px;
+    gap: 6px 12px;
+    height: auto;
+    padding: 8px 12px;
   }
   .run-id {
     min-width: 0;
