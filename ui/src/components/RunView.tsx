@@ -9,16 +9,18 @@ import { ForecastView } from "../views/Forecast";
 import { Lanes } from "../views/Lanes";
 import { Ledger } from "../views/Ledger";
 import { ReportOverlay } from "../views/Report";
+import { SwarmView } from "../views/Swarm";
 import { Drawer } from "./Drawer";
 import { Ticker } from "./Ticker";
 import { Transport } from "./Transport";
 
-export type ViewId = "dag" | "lanes" | "ledger" | "forecast";
+export type ViewId = "swarm" | "dag" | "lanes" | "ledger" | "forecast";
 const VIEWS: { id: ViewId; label: string; key: string }[] = [
-  { id: "dag", label: "Task DAG", key: "1" },
-  { id: "lanes", label: "Workers", key: "2" },
-  { id: "ledger", label: "Ledger", key: "3" },
-  { id: "forecast", label: "Forecasts", key: "4" },
+  { id: "swarm", label: "Swarm", key: "1" },
+  { id: "dag", label: "Task DAG", key: "2" },
+  { id: "lanes", label: "Workers", key: "3" },
+  { id: "ledger", label: "Ledger", key: "4" },
+  { id: "forecast", label: "Forecasts", key: "5" },
 ];
 
 function loadView(): ViewId {
@@ -28,7 +30,7 @@ function loadView(): ViewId {
   } catch {
     /* storage unavailable */
   }
-  return "dag";
+  return "swarm";
 }
 
 export interface ViewProps {
@@ -182,6 +184,10 @@ export function RunView({ session }: { session: RunSession }) {
   }, [session, report, setView]);
 
   const props: ViewProps = { session, index, selected, select, setView };
+  useEffect(() => {
+    // read-only handle for the end-to-end checks (seek to a moment, read the playhead)
+    (window as unknown as { __swarm?: RunSession }).__swarm = session;
+  }, [session]);
   // forecasts and anchors are shown in their own views; tasks, workers and events open the drawer
   const drawer = selected && (selected.type === "task" || selected.type === "worker" || selected.type === "event");
 
@@ -198,6 +204,7 @@ export function RunView({ session }: { session: RunSession }) {
             ))}
           </div>
           <div className="view" role="tabpanel" id={`view-${view}`} aria-labelledby={`tab-${view}`}>
+            {view === "swarm" && <SwarmView {...props} />}
             {view === "dag" && <Dag {...props} />}
             {view === "lanes" && <Lanes {...props} />}
             {view === "ledger" && <Ledger {...props} />}

@@ -72,6 +72,7 @@ export class RunModel {
   workers: string[] = [];
   tasks: Task[] = [];
   taskIndex = new Map<number, number>();
+  keyIndex = new Map<string, number>(); // idem_key -> task index
   anchors: Anchor[] = [];
   digests: Record<string, Digest> = {};
   initialChain: Snapshot["chain"];
@@ -159,6 +160,7 @@ export class RunModel {
     for (const t of ts) {
       if (this.taskIndex.has(t.id)) continue;
       this.taskIndex.set(t.id, this.tasks.length);
+      this.keyIndex.set(t.idem_key, this.tasks.length);
       this.tasks.push(t);
       this.transitions.push([]);
       this.trIdx.push([]);

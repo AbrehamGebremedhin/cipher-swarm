@@ -10,6 +10,8 @@ import { LiveVerifier } from "./verify";
 
 export type StreamStatus = "replay" | "connecting" | "open" | "reconnecting" | "ended";
 export type TimebaseMode = "story" | "real";
+/** Story mode starts at 4x: slow enough to read each value, about ten minutes for a full 24-coin run. */
+export const STORY_SPEED = 4 as const;
 
 function savedTimebase(): TimebaseMode {
   try {
@@ -48,6 +50,7 @@ export class RunSession {
     this.clock = new Clock(this.timebase, live ? "live" : "replay");
     this.clock.chase = live && this.timebaseMode === "story";
     this.clock.fitSeconds = this.timebaseMode === "story" ? STORY_FIT_S : FIT_S;
+    if (this.timebaseMode === "story") this.clock.speed = STORY_SPEED;
     this.verifier = new LiveVerifier(() => this.touch());
     this.offClock = this.clock.subscribe(() => this.touch());
   }
@@ -67,6 +70,7 @@ export class RunSession {
       chase: this.live && mode === "story",
       fitSeconds: mode === "story" ? STORY_FIT_S : FIT_S,
     });
+    this.clock.setSpeed(mode === "story" ? STORY_SPEED : "fit");
     try {
       localStorage.setItem("swarm-ui:timebase", mode);
     } catch {
