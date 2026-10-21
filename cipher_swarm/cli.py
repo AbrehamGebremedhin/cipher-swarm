@@ -9,7 +9,7 @@ import sys
 import time
 
 from . import eval as eval_mod
-from .brief import BriefRejected, accept_brief, write_brief
+from .brief import BriefRejected, accept_brief, coverage_summary, write_brief
 from .replay import replay_run
 from .rules import TOPICS
 from .runtime import get_allocation, get_brief, get_defense, get_forecasts, get_refuted, submit_run
@@ -251,7 +251,7 @@ def main(argv=None) -> int:
             print("no brief produced (run killed or synthesizer failed)", file=sys.stderr)
             return 2
         write_brief(brief, a.out)
-        print(f"brief -> {a.out}  coverage={brief['coverage']['verified_cells']}/{brief['coverage']['expected_cells']}")
+        print(f"brief -> {a.out}  coverage={coverage_summary(brief)}")
         rep = get_allocation(store, rid)
         if rep and a.alloc_out:
             write_brief(rep, a.alloc_out)  # same atomic writer; the kernel gate rejects this file by schema
@@ -384,7 +384,7 @@ def main(argv=None) -> int:
     elif a.cmd == "gate":
         try:
             b = accept_brief(a.brief, load_universe(a.universe), max_age_s=a.max_age)
-            print(f"ACCEPT  snapshot={b['snapshot_id']} coverage={b['coverage']['verified_cells']}/{b['coverage']['expected_cells']}")
+            print(f"ACCEPT  snapshot={b['snapshot_id']} coverage={coverage_summary(b)}")
         except BriefRejected as e:
             print("REJECT")
             for v in e.violations:

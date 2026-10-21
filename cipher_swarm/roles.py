@@ -77,6 +77,8 @@ def plan(claim: Claim, ctx: Ctx) -> Outcome:
     extra = claim.payload.get("prompt_extra") or []
     for s in symbols:
         for t in topics:
+            if t in ctx.snap.unavailable_topics:
+                continue
             p = {"symbol": s, "topic": t, **({"prompt_extra": extra} if extra else {})}
             children += [
                 {"idem_key": rkey(s, t, 1), "role": "research", "payload": {**p, "stage": 1}},
@@ -230,6 +232,8 @@ def synth(claim: Claim, ctx: Ctx) -> Outcome:
     refuted: dict = {}
     escalated = 0
     for s, t in expected:
+        if t in ctx.snap.unavailable_topics:
+            continue
         v1, v2 = claim.deps.get(vkey(s, t, 1)), claim.deps.get(vkey(s, t, 2))
         r1 = v1["result"] if v1 and v1["status"] == "done" else None
         r2 = v2["result"] if v2 and v2["status"] == "done" and not (v2["result"] or {}).get("noop") else None
@@ -243,7 +247,7 @@ def synth(claim: Claim, ctx: Ctx) -> Outcome:
             reasons = [x for r in (r1, r2) if r for x in (r["refuted"] or [{"metric": None, "reasons": ["missing:" + ",".join(r["missing"])]}])]
             refuted[cell_key(s, t)] = reasons or [{"metric": None, "reasons": ["research_lost"]}]
     brief = build_brief(ctx.snap.id, ctx.snap.as_of, ctx.universe, cells, expected,
-                        venue=ctx.snap.meta.get("venue"))
+                        venue=ctx.snap.meta.get("venue"), unavailable=ctx.snap.unavailable_topics)
     return Outcome({"brief": brief, "refuted": refuted, "escalated_cells": escalated})
 
 
@@ -283,4 +287,4 @@ def reference_brief(snap: Snapshot, universe: dict, symbols: list, topics: list)
                 continue  # no data for this cell (e.g. not listed on a venue): it is missing, not wrong
             cells[(s, t)] = {"metrics": {m: truth[m] for m in TOPIC_METRICS[t]}, "label": LABELERS[t](truth)}
     return build_brief(snap.id, snap.as_of, universe, cells, [(s, t) for s in symbols for t in topics],
-                       venue=snap.meta.get("venue"))
+                       venue=snap.meta.get("venue"), unavailable=snap.unavailable_topics)

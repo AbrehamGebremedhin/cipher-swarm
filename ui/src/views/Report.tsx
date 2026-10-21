@@ -30,11 +30,12 @@ function DigestRow({ name, d }: { name: string; d: DigestCheck }) {
   );
 }
 
-function BriefSection({ brief, refuted, session, select, onClose }: { brief: Brief; refuted: Obj; session: RunSession; select: Select; onClose: () => void }) {
+export function BriefSection({ brief, refuted, session, select, onClose }: { brief: Brief; refuted: Obj; session: RunSession; select: Select; onClose: () => void }) {
   const m = session.model;
   const symbols = Object.keys(brief.symbols);
   const topics = (m.meta.topics as string[] | undefined) ?? [...new Set(symbols.flatMap((s) => Object.keys(brief.symbols[s])))];
   const missing = new Set(brief.coverage.missing);
+  const unavailable = Object.values(brief.no_data ?? {});
   const open = (sym: string, topic: string) => {
     const k2 = m.tasks.findIndex((t) => t.role === "verify" && t.symbol === sym && t.topic === topic && t.stage === 2);
     const k1 = m.tasks.findIndex((t) => t.role === "verify" && t.symbol === sym && t.topic === topic && t.stage !== 2);
@@ -50,8 +51,11 @@ function BriefSection({ brief, refuted, session, select, onClose }: { brief: Bri
         <h3 id="rp-brief">Research brief</h3>
         <div className="row small">
           <span className="pill">{brief.authority}</span>
+          {brief.venue && <span className="pill">{brief.venue}</span>}
           <span className={`pill ${brief.degraded ? "warn" : "good"}`}>
-            {brief.coverage.verified_cells}/{brief.coverage.expected_cells} cells verified{brief.degraded ? " · degraded" : ""}
+            {brief.coverage.verified_cells}/{brief.coverage.expected_cells}{unavailable.length
+              ? ` available cells (${unavailable.length} not available: ${[...new Set(unavailable.map((c) => c.reason))].join("; ")})`
+              : " cells verified"}{brief.degraded ? " · degraded" : ""}
           </span>
           <span className="muted">
             snapshot {brief.snapshot_id} · as of {fmtDate(brief.as_of)}
@@ -80,6 +84,7 @@ function BriefSection({ brief, refuted, session, select, onClose }: { brief: Bri
                 {topics.map((t) => {
                   const c = brief.symbols[s]?.[t];
                   const miss = missing.has(`${s}:${t}`);
+                  const noData = brief.no_data?.[`${s}:${t}`];
                   return (
                     <td key={t}>
                       {c ? (
@@ -92,6 +97,8 @@ function BriefSection({ brief, refuted, session, select, onClose }: { brief: Bri
                         >
                           {c.label}
                         </button>
+                      ) : noData ? (
+                        <span className="bcell none" title={noData.reason}>{noData.status}</span>
                       ) : (
                         <span className={`bcell none ${miss ? "missing" : ""}`}>{miss ? "missing" : ""}</span>
                       )}

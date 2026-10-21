@@ -219,6 +219,8 @@ export interface Brief {
   degraded: boolean;
   digest: string;
   snapshot_id: string;
+  venue?: string;
+  no_data?: Record<string, { status: "no data"; reason: string }>;
   symbols: Record<string, Record<string, Cell>>;
   [k: string]: unknown;
 }

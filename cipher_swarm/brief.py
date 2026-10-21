@@ -48,12 +48,25 @@ def brief_digest(brief: dict) -> str:
     return hashlib.sha256(_canonical(body)).hexdigest()
 
 
+def coverage_summary(brief: dict) -> str:
+    cov = brief["coverage"]
+    text = f"{cov['verified_cells']}/{cov['expected_cells']}"
+    unavailable = brief.get("no_data", {})
+    if unavailable:
+        reasons = "; ".join(sorted({d["reason"] for d in unavailable.values()}))
+        text += f" available cells ({len(unavailable)} not available: {reasons})"
+    return text
+
+
 def build_brief(snapshot_id: str, as_of: float, universe: dict, cells: dict, expected: list,
-                venue: Optional[str] = None) -> dict:
+                venue: Optional[str] = None, unavailable: Optional[dict] = None) -> dict:
     """cells: {(symbol, topic): {"metrics": {...}, "label": str}} for verified cells only."""
     symbols: dict = {}
     for (sym, topic), cell in sorted(cells.items()):
         symbols.setdefault(sym, {})[topic] = {"metrics": dict(cell["metrics"]), "label": cell["label"]}
+    no_data = {f"{s}:{t}": {"status": "no data", "reason": unavailable[t]}
+               for s, t in expected if t in (unavailable or {})}
+    expected = [(s, t) for s, t in expected if f"{s}:{t}" not in no_data]
     missing = sorted(f"{s}:{t}" for s, t in expected if (s, t) not in cells)
     brief = {
         "schema_version": SCHEMA_VERSION,
@@ -67,6 +80,8 @@ def build_brief(snapshot_id: str, as_of: float, universe: dict, cells: dict, exp
     }
     if venue is not None:
         brief["venue"] = venue
+    if no_data:
+        brief["no_data"] = no_data
     brief["digest"] = brief_digest(brief)
     return brief
 
@@ -90,7 +105,7 @@ def validate_brief(brief, universe: dict, now: Optional[float] = None, max_age_s
         return ["brief is not an object"]
     v: list[str] = []
     keys = set(brief)
-    if keys - {"venue"} != TOP_KEYS:
+    if keys - {"venue", "no_data"} != TOP_KEYS:
         v.append(f"top-level keys mismatch: extra={sorted(keys - TOP_KEYS)} missing={sorted(TOP_KEYS - keys)}")
         return v + _scan_keys(brief)
     v += _scan_keys(brief)
@@ -153,6 +168,19 @@ def validate_brief(brief, universe: dict, now: Optional[float] = None, max_age_s
             v.append("coverage does not add up")
         if brief["degraded"] != bool(cov["missing"]):
             v.append("degraded flag inconsistent with coverage")
+    no_data = brief.get("no_data", {})
+    if not isinstance(no_data, dict):
+        v.append("no data must be an object")
+    else:
+        for cell, detail in no_data.items():
+            sym, _, topic = cell.partition(":") if isinstance(cell, str) else ("", "", "")
+            verified = brief["symbols"].get(sym, {})
+            if (sym not in trading or topic not in TOPICS or not isinstance(detail, dict) or
+                    set(detail) != {"status", "reason"} or detail.get("status") != "no data" or
+                    not isinstance(detail.get("reason"), str) or not detail["reason"] or
+                    (isinstance(verified, dict) and topic in verified) or
+                    (isinstance(cov, dict) and cell in cov.get("missing", []))):
+                v.append(f"invalid no data cell: {cell}")
     return v
 
 

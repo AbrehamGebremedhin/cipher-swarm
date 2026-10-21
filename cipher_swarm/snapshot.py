@@ -199,6 +199,7 @@ class Snapshot:
         meta = dict(self._db.execute("SELECT k, v FROM meta"))
         self.meta = meta
         self.venue = meta.get("venue", "Binance")
+        self.unavailable_topics = json.loads(meta.get("unavailable_topics", "{}"))
         self.base_id: str = meta["snapshot_id"]
         self.full_as_of: float = float(meta["as_of"])
         self.tables = {r[0] for r in self._db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
