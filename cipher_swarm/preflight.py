@@ -26,7 +26,7 @@ def _http(url: str, body: Optional[dict] = None, headers: Optional[dict] = None,
         return json.loads(r.read() or b"{}")
 
 
-def run_checks(llm: str = "mock", ledger: Optional[str] = None, http: Callable = _http, env: Optional[dict] = None) -> list:
+def run_checks(llm: str = "mock", ledger: Optional[str] = None, http: Callable = _http, env: Optional[dict] = None, source: str = "live") -> list:
     env = os.environ if env is None else env
     out = []
 
@@ -50,6 +50,8 @@ def run_checks(llm: str = "mock", ledger: Optional[str] = None, http: Callable =
         return "working directory is writable"
 
     def binance():
+        if source == "hyperliquid":
+            raise _Skip("using Hyperliquid source; Binance is not required")
         _http_ok = http("https://fapi.binance.com/fapi/v1/ping")
         info = http("https://fapi.binance.com/fapi/v1/fundingInfo")
         adj = [x for x in info if float(x.get("fundingIntervalHours", 8)) != 8] if isinstance(info, list) else []
@@ -104,8 +106,9 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="cipher_swarm preflight")
     ap.add_argument("--llm", choices=["mock", "deepseek"], default="mock")
     ap.add_argument("--ledger", default=None)
+    ap.add_argument("--source", choices=["live", "hyperliquid"], default="live")
     a = ap.parse_args(argv)
-    res = run_checks(a.llm, a.ledger)
+    res = run_checks(a.llm, a.ledger, source=a.source)
     for status, name, detail in res:
         print(f"{status:4s}  {name:24s} {detail}")
     return 1 if any(s == "FAIL" for s, _, _ in res) else 0

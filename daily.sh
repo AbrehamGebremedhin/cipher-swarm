@@ -9,6 +9,7 @@
 # Install the cron entry yourself, e.g. once a day:  5 0 * * *  cd /path/to/cipher-swarm && ./daily.sh >> runs/daily/cron.log 2>&1
 #
 # SWARM_DAILY_SOURCE=synthetic swaps the live snapshot for synthetic data (testing only; no network).
+# SWARM_DAILY_SOURCE=hyperliquid uses only Hyperliquid data and skips the Binance preflight check.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -24,13 +25,15 @@ SWARM=("$UV" run python -m cipher_swarm)
 DIR=${SWARM_DAILY_DIR:-runs/daily}
 LLM=${SWARM_DAILY_LLM:-mock}
 SOURCE=${SWARM_DAILY_SOURCE:-live}
-case "$SOURCE" in live|synthetic) ;; *) echo "daily.sh: SWARM_DAILY_SOURCE must be live or synthetic" >&2; exit 2 ;; esac
+case "$SOURCE" in live|hyperliquid|synthetic) ;; *) echo "daily.sh: SWARM_DAILY_SOURCE must be live, hyperliquid or synthetic" >&2; exit 2 ;; esac
 STAMP=$(date -u +%Y%m%d)
 SNAP="$DIR/snap-$STAMP.db"
 SCORES="$DIR/scores.db"
 
-if [ "$SOURCE" = live ]; then  # fail fast, and say why, on a host Binance blocks
-    if ! PRE=$("${SWARM[@]}" preflight 2>&1); then
+if [ "$SOURCE" != synthetic ]; then  # fail fast, and say why, on a host Binance blocks
+    PREFLIGHT_ARGS=()
+    if [ "$SOURCE" = hyperliquid ]; then PREFLIGHT_ARGS=(--source hyperliquid); fi
+    if ! PRE=$("${SWARM[@]}" preflight "${PREFLIGHT_ARGS[@]}" 2>&1); then
         echo "$PRE" >&2
         if echo "$PRE" | grep -Eq 'HTTP Error (403|451)'; then
             echo "daily.sh: Binance answered 403/451: this host's IP is region-blocked. Build the snapshot on another machine." >&2
@@ -58,8 +61,8 @@ then
 fi
 
 echo "== $RUN_ID snapshot ($SOURCE)"
-if [ "$SOURCE" = live ]; then
-    "${SWARM[@]}" snapshot --source live --out "$SNAP"
+if [ "$SOURCE" != synthetic ]; then
+    "${SWARM[@]}" snapshot --source "$SOURCE" --out "$SNAP"
 else
     "${SWARM[@]}" snapshot --out "$SNAP"
 fi
