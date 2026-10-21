@@ -198,6 +198,7 @@ class Snapshot:
         self._db = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, check_same_thread=False)
         meta = dict(self._db.execute("SELECT k, v FROM meta"))
         self.meta = meta
+        self.venue = meta.get("venue", "Binance")
         self.base_id: str = meta["snapshot_id"]
         self.full_as_of: float = float(meta["as_of"])
         self.tables = {r[0] for r in self._db.execute("SELECT name FROM sqlite_master WHERE type='table'")}

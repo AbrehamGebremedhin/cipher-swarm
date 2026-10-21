@@ -27,7 +27,7 @@ from .snapshot import Snapshot
 
 H = 3600
 QTYPES = {
-    "fund_hi": {"horizon_h": 72, "text": "Will Binance funding on {sym} over the next 72h average at least {thr:.2f}% APR "
+    "fund_hi": {"horizon_h": 72, "text": "Will {venue} funding on {sym} over the next 72h average at least {thr:.2f}% APR "
                                          "(the carry's break-even after costs)?"},
     "up_7d": {"horizon_h": 168, "text": "Will {sym}'s close 168 hours from now be above its close now?"},
     "vol_up_24h": {"horizon_h": 24, "text": "Will {sym}'s realized volatility over the next 24h exceed its last-7-day realized volatility?"},
@@ -54,9 +54,9 @@ def _norm_sf(x: float) -> float:
 
 
 # ---------------------------------------------------------------- baselines
-def predicted_next(snap: Snapshot, sym: str, venue: str = "binance") -> Optional[tuple]:
+def predicted_next(snap: Snapshot, sym: str, venue: Optional[str] = None) -> Optional[tuple]:
     """Latest predicted rate for a settlement that has not happened yet: (rate, next_ts, observed_ts)."""
-    rows = [r for r in snap.predicted_funding(sym, 48) if r[1] == venue]
+    rows = [r for r in snap.predicted_funding(sym, 48) if r[1] == (venue or snap.venue.lower())]
     if not rows:
         return None
     ts, _, rate, _, next_ts = rows[-1]
@@ -169,7 +169,8 @@ def quant_forecast(snap: Snapshot, sym: str, qtype: str, rm_offset: float = 0.0,
     p = min(0.99, max(0.01, out["p"]))
     rec = {"qid": f"{sym}:{qtype}", "symbol": sym, "qtype": qtype, "t0": snap.as_of,
            "horizon_h": QTYPES[qtype]["horizon_h"], "params": out["params"], "p_quant": round(p, 6),
-           "context": out["context"], "text": QTYPES[qtype]["text"].format(sym=sym, **out["text_args"])}
+           "context": out["context"], "venue": snap.venue,
+           "text": QTYPES[qtype]["text"].format(sym=sym, venue=snap.venue, **out["text_args"])}
     if "interval" in out:
         rec["interval"] = out["interval"]
     return rec

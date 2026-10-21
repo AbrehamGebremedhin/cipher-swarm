@@ -156,6 +156,7 @@ class TestPredictedFunding(Base):
             def __init__(self, base, bump):
                 self.b, self.bump = base, bump
                 self.as_of = base.as_of
+                self.venue = base.venue
 
             def funding(self, s, n):
                 return self.b.funding(s, n)

@@ -48,7 +48,8 @@ def brief_digest(brief: dict) -> str:
     return hashlib.sha256(_canonical(body)).hexdigest()
 
 
-def build_brief(snapshot_id: str, as_of: float, universe: dict, cells: dict, expected: list) -> dict:
+def build_brief(snapshot_id: str, as_of: float, universe: dict, cells: dict, expected: list,
+                venue: Optional[str] = None) -> dict:
     """cells: {(symbol, topic): {"metrics": {...}, "label": str}} for verified cells only."""
     symbols: dict = {}
     for (sym, topic), cell in sorted(cells.items()):
@@ -64,6 +65,8 @@ def build_brief(snapshot_id: str, as_of: float, universe: dict, cells: dict, exp
         "coverage": {"expected_cells": len(expected), "verified_cells": len(cells), "missing": missing},
         "degraded": bool(missing),
     }
+    if venue is not None:
+        brief["venue"] = venue
     brief["digest"] = brief_digest(brief)
     return brief
 
@@ -87,10 +90,12 @@ def validate_brief(brief, universe: dict, now: Optional[float] = None, max_age_s
         return ["brief is not an object"]
     v: list[str] = []
     keys = set(brief)
-    if keys != TOP_KEYS:
+    if keys - {"venue"} != TOP_KEYS:
         v.append(f"top-level keys mismatch: extra={sorted(keys - TOP_KEYS)} missing={sorted(TOP_KEYS - keys)}")
         return v + _scan_keys(brief)
     v += _scan_keys(brief)
+    if "venue" in brief and brief["venue"] not in ("Binance", "Hyperliquid"):
+        v.append("unknown venue")
     if brief["schema_version"] != SCHEMA_VERSION:
         v.append("unsupported schema_version")
     if brief["authority"] != "advisory":

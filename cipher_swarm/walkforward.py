@@ -87,7 +87,7 @@ def run(snapshot_path: str, board: Scoreboard, symbols: list, qtypes: Optional[l
                     rec.update(members=members, weights=[round(x, 4) for x in w], routed_to_ai=ask,
                                p_final=round(q.aggregate_logodds([m["p"] for m in members], w, extremize), 6))
                     fs.append(rec)
-            doc = {"run_id": f"wf-{int(c)}", "forecasts": fs}
+            doc = {"run_id": f"wf-{int(c)}", "venue": view.venue, "forecasts": fs}
             doc["digest"] = hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()
             board.record_run(doc)
             stats["forecasts"] += len(fs)

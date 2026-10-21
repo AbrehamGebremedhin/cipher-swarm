@@ -242,7 +242,8 @@ def synth(claim: Claim, ctx: Ctx) -> Outcome:
         else:
             reasons = [x for r in (r1, r2) if r for x in (r["refuted"] or [{"metric": None, "reasons": ["missing:" + ",".join(r["missing"])]}])]
             refuted[cell_key(s, t)] = reasons or [{"metric": None, "reasons": ["research_lost"]}]
-    brief = build_brief(ctx.snap.id, ctx.snap.as_of, ctx.universe, cells, expected)
+    brief = build_brief(ctx.snap.id, ctx.snap.as_of, ctx.universe, cells, expected,
+                        venue=ctx.snap.meta.get("venue"))
     return Outcome({"brief": brief, "refuted": refuted, "escalated_cells": escalated})
 
 
@@ -281,4 +282,5 @@ def reference_brief(snap: Snapshot, universe: dict, symbols: list, topics: list)
             except ToolError:
                 continue  # no data for this cell (e.g. not listed on a venue): it is missing, not wrong
             cells[(s, t)] = {"metrics": {m: truth[m] for m in TOPIC_METRICS[t]}, "label": LABELERS[t](truth)}
-    return build_brief(snap.id, snap.as_of, universe, cells, [(s, t) for s in symbols for t in topics])
+    return build_brief(snap.id, snap.as_of, universe, cells, [(s, t) for s in symbols for t in topics],
+                       venue=snap.meta.get("venue"))

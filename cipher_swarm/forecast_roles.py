@@ -125,7 +125,7 @@ def forecast_report(claim, ctx):
     fs = sorted((d["result"] for k, d in claim.deps.items() if d["status"] == "done"), key=lambda f: f["qid"])
     missing = sorted(k.split(":", 1)[1] for k, d in claim.deps.items() if d["status"] != "done")
     doc = {"schema_version": 1, "authority": "research_only", "run_id": claim.run_id, "snapshot_id": ctx.snap.id,
-           "as_of": ctx.snap.as_of, "forecasts": fs, "missing": missing,
+           "as_of": ctx.snap.as_of, "venue": ctx.snap.venue, "forecasts": fs, "missing": missing,
            "routing": {"asked_ai": sum(1 for f in fs if f["routed_to_ai"]), "total": len(fs)}}
     doc["digest"] = hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return r.Outcome({"report": doc})
