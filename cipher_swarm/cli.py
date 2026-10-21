@@ -45,7 +45,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("snapshot", help="build a snapshot: synthetic (default) or live from Binance + Hyperliquid")
     p.add_argument("--out", required=True)
     p.add_argument("--universe")
-    p.add_argument("--source", choices=["synthetic", "live"], default="synthetic")
+    p.add_argument("--source", choices=["synthetic", "live", "hyperliquid"], default="synthetic")
     p.add_argument("--hours", type=int, default=1440)
     p.add_argument("--as-of", type=_ts, default=None,
                    help="fix the end time: epoch seconds or YYYY-MM-DD (UTC). With --source live this builds a "
@@ -192,10 +192,10 @@ def main(argv=None) -> int:
         return preflight_main(argv[1:])
     a = ap.parse_args(argv)
     if a.cmd == "snapshot":
-        if a.source == "live":
+        if a.source in ("live", "hyperliquid"):
             from .live import export_snapshot
             sid = export_snapshot(a.out, load_universe(a.universe), hours=a.hours, historical=a.as_of is not None,
-                                  now_ms=None if a.as_of is None else int(a.as_of * 1000))
+                                  now_ms=None if a.as_of is None else int(a.as_of * 1000), source=a.source)
         else:
             sid = build_snapshot(a.out, load_universe(a.universe), hours=a.hours, as_of=a.as_of)
         print(f"snapshot {sid} -> {a.out}")

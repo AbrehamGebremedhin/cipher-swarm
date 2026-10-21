@@ -170,5 +170,120 @@ class TestExport(unittest.TestCase):
             self.assertTrue(f"endTime={NOW - 1}" in url if body is None else body["endTime"] == NOW - 1, (url, body))
 
 
+class FakeHyperliquid:
+    def __init__(self, hours=5105):
+        self.calls = []
+        start = (NOW // HOUR - hours) * HOUR
+        self.bars = [{"t": t, "T": t + HOUR - 1, "o": "100", "h": "102", "l": "99",
+                      "c": "101", "v": "123"} for t in range(start, NOW + HOUR, HOUR)]
+        self.rates = [{"time": t + 35, "fundingRate": "0.0000125", "premium": "-0.0003"}
+                      for t in range(start, NOW + HOUR, HOUR)]
+
+    def __call__(self, url, body):
+        self.calls.append(body)
+        assert url == live.HYPERLIQUID, url
+        if body["type"] == "predictedFundings":
+            return [["BTC", [["HlPerp", {"fundingRate": "0.00002", "nextFundingTime": NOW + HOUR,
+                                        "fundingIntervalHours": 1}]]]]
+        if body["type"] == "candleSnapshot":
+            req = body["req"]
+            assert req["coin"] == "BTC" and req["interval"] == "1h"
+            assert req["endTime"] - req["startTime"] < 5000 * HOUR
+            rows = [r for r in self.bars if req["startTime"] <= r["t"] <= req["endTime"]][:5000]
+        else:
+            assert body["type"] == "fundingHistory" and body["coin"] == "BTC"
+            rows = [r for r in self.rates if body["startTime"] <= r["time"] <= body["endTime"]][:500]
+        # Real pages are sorted; deliberately return overlaps and disorder to test the parser too.
+        if body["type"] == "fundingHistory" and len(rows) == 500:
+            return list(reversed(rows[:-1])) + rows[:1]
+        return list(reversed(rows)) + rows[:1]
+
+
+class TestHyperliquid(unittest.TestCase):
+    def test_invalid_source_rejected_before_writing(self):
+        with self.assertRaisesRegex(ValueError, "unknown live source"):
+            live.export_snapshot("must-not-exist.db", UNIVERSE, source="invalid")
+
+    def test_coin_override_and_empty_history(self):
+        from unittest.mock import patch
+        with patch.dict(live.HL_COIN_OVERRIDES, {"OTHERUSDT": "BTC"}):
+            data = live.fetch_hyperliquid_symbol("OTHERUSDT", 50, NOW, FakeHyperliquid(100), 0)
+        self.assertEqual(len(data["candles"]), 50)
+        self.assertTrue(all(not rows for rows in live.fetch_hyperliquid_symbol("BTCUSDT", 50, NOW,
+                                                                              lambda *_: [], 0).values()))
+
+    def test_stalled_funding_page_fails_clearly(self):
+        def stalled(url, body):
+            return [] if body["type"] == "candleSnapshot" else [
+                {"time": 0, "fundingRate": "0", "premium": "0"}] * 500
+        with self.assertRaisesRegex(ValueError, "did not advance"):
+            live.fetch_hyperliquid_symbol("BTCUSDT", 50, NOW, stalled, 0)
+
+    def test_cli_source_and_as_of(self):
+        from unittest.mock import patch
+        from cipher_swarm.cli import main
+        with patch("cipher_swarm.cli._load_dotenv"), patch.object(live, "export_snapshot", return_value="test") as export:
+            self.assertEqual(main(["snapshot", "--source", "hyperliquid", "--as-of", "2026-10-01", "--out", "fake.db"]), 0)
+        self.assertEqual(export.call_args.kwargs["source"], "hyperliquid")
+        self.assertEqual(export.call_args.kwargs["now_ms"], 1790812800000)
+        self.assertTrue(export.call_args.kwargs["historical"])
+
+    def test_paging_caps_dedupe_and_premium_proxy(self):
+        api = FakeHyperliquid()
+        data = live.fetch_hyperliquid_symbol("BTCUSDT", 5100, NOW, api, 0)
+        self.assertEqual(len(data["candles"]), 5100)
+        self.assertEqual(len({r[0] for r in data["candles"]}), 5100)
+        self.assertEqual(data["candles"], sorted(data["candles"]))
+        self.assertEqual(data["candles"][-1][1:], (100., 102., 99., 101., 123.))
+        self.assertGreater(len(data["funding"]), 5000)
+        self.assertEqual(data["funding"], sorted(set(data["funding"])))
+        self.assertTrue(all(r[1] == 0.0000125 for r in data["funding"]))
+        self.assertTrue(data["premium"] == [(t, -0.0003) for t, _ in data["funding"]])
+        self.assertEqual(data["oi"], [])
+        self.assertEqual(data["taker"], [])
+        self.assertEqual(data["funding_hl"], [])  # cannot compare Hyperliquid against itself
+        self.assertGreater(len([b for b in api.calls if b["type"] == "candleSnapshot"]), 1)
+        self.assertGreater(len([b for b in api.calls if b["type"] == "fundingHistory"]), 10)
+        self.assertTrue(all((b.get("req", b))["endTime"] < NOW for b in api.calls))
+
+    def test_as_of_filters_even_if_server_returns_future_rows(self):
+        api = FakeHyperliquid(100)
+        cutoff = NOW - 10 * HOUR
+
+        def leaky(url, body):
+            page = api(url, body)
+            if body["type"] == "candleSnapshot":
+                return page + api.bars[-2:]
+            return page + [{"time": cutoff, "fundingRate": "1", "premium": "1"}] + api.rates[-2:]
+
+        data = live.fetch_hyperliquid_symbol("BTCUSDT", 50, cutoff, leaky, 0)
+        self.assertTrue(data["candles"] and data["funding"])
+        self.assertTrue(all(t * 1000 + HOUR <= cutoff for t, *_ in data["candles"]))
+        for table in ("funding", "premium"):
+            self.assertTrue(all(t * 1000 < cutoff for t, _ in data[table]))
+            self.assertTrue(all(v != 1 for _, v in data[table]))
+        self.assertTrue(all(b.get("req", b)["endTime"] <= cutoff - 1 for b in api.calls))
+
+    def test_export_metadata_hourly_and_historical_prediction(self):
+        with tempfile.TemporaryDirectory() as d:
+            for historical in (False, True):
+                api = FakeHyperliquid(100)
+                p = os.path.join(d, f"{historical}.db")
+                live.export_snapshot(p, {"trading": {"t": ["BTCUSDT"]}}, hours=50, fetch=api,
+                                     now_ms=NOW, pause=0, historical=historical, source="hyperliquid")
+                snap = Snapshot(p)
+                try:
+                    self.assertEqual(snap.meta["source"], "hyperliquid")
+                    self.assertEqual(snap.meta["venue"], "Hyperliquid")
+                    self.assertEqual(snap.meta.get("historical"), "1" if historical else None)
+                    self.assertEqual(json.loads(snap.meta["unavailable_topics"])["oi_check"],
+                                     "no OI history on this venue")
+                    self.assertEqual(len(snap.candles("BTCUSDT", 1000)), 50)
+                    self.assertEqual([r[1] for r in snap.predicted_funding("BTCUSDT", 10)],
+                                     [] if historical else ["hyperliquid"])
+                finally:
+                    snap.close()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -194,10 +194,49 @@ def fetch_symbol(symbol: str, hours: int, now_ms: int, fetch: Fetch = http_fetch
     }
 
 
+def fetch_hyperliquid_symbol(symbol: str, hours: int, now_ms: int, fetch: Fetch = http_fetch,
+                             pause: float = 0.15) -> dict:
+    """Hyperliquid-only history. Bound candle windows to the cap; funding pages advance by timestamp.
+
+    The API only retains about 5000 recent candles: paging cannot recover older unavailable bars.
+    Funding premiums are settlement-time observations used as a basis proxy, not premium-index candles.
+    """
+    coin = HL_COIN_OVERRIDES.get(symbol, symbol.removesuffix("USDT"))
+    start = now_ms - (hours + 2) * HOUR_MS
+    bars, cursor = [], start
+    while cursor < now_ms:
+        end = min(now_ms - 1, cursor + 5000 * HOUR_MS - 1)
+        page = fetch(HYPERLIQUID, {"type": "candleSnapshot", "req": {
+            "coin": coin, "interval": "1h", "startTime": cursor, "endTime": end}})
+        bars.extend(page)
+        cursor = end + 1
+        time.sleep(pause)
+    rows, cursor = [], start
+    while cursor < now_ms:
+        page = fetch(HYPERLIQUID, {"type": "fundingHistory", "coin": coin,
+                                  "startTime": cursor, "endTime": now_ms - 1})
+        rows.extend(r for r in page if start <= int(r["time"]) < now_ms)
+        time.sleep(pause)
+        if len(page) < 500:
+            break
+        last = max(int(r["time"]) for r in page)
+        if last < cursor:
+            raise ValueError(f"Hyperliquid funding page did not advance for {symbol}")
+        cursor = last + 1
+    candles = {int(r["t"]) // 1000: (int(r["t"]) // 1000, *(float(r[k]) for k in ("o", "h", "l", "c", "v")))
+               for r in bars if start <= int(r["t"]) and int(r["t"]) + HOUR_MS <= now_ms and int(r["T"]) < now_ms}
+    premium = sorted({int(r["time"]) // 1000: float(r["premium"]) for r in rows}.items())
+    return {"candles": [candles[t] for t in sorted(candles)][-hours:], "funding": parse_hl_funding(rows),
+            "premium": premium, "oi": [], "taker": [], "predicted": [], "funding_hl": []}
+
+
 def export_snapshot(path: str, universe: dict, hours: int = 1440, fetch: Fetch = http_fetch,
-                    now_ms: Optional[int] = None, pause: float = 0.15, historical: bool = False) -> str:
+                    now_ms: Optional[int] = None, pause: float = 0.15, historical: bool = False,
+                    source: str = "live") -> str:
     """Fetch every trading symbol and write a snapshot atomically. Training-only symbols are not
     exported: the swarm never researches them."""
+    if source not in ("live", "hyperliquid"):
+        raise ValueError(f"unknown live source: {source}")
     now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
     as_of = float((now_ms // HOUR_MS) * 3600)
     tmp = path + ".tmp"
@@ -211,7 +250,8 @@ def export_snapshot(path: str, universe: dict, hours: int = 1440, fetch: Fetch =
     except Exception:  # optional data: a failure here must not lose the export
         hl_pred = {}
     for sym in trading_symbols(universe):
-        d = fetch_symbol(sym, hours, now_ms, fetch, pause, historical)
+        d = (fetch_hyperliquid_symbol(sym, hours, now_ms, fetch, pause) if source == "hyperliquid"
+             else fetch_symbol(sym, hours, now_ms, fetch, pause, historical))
         coin = HL_COIN_OVERRIDES.get(sym, sym.removesuffix("USDT"))
         if coin in hl_pred:
             d["predicted"] = d["predicted"] + [hl_pred[coin]]
@@ -224,11 +264,14 @@ def export_snapshot(path: str, universe: dict, hours: int = 1440, fetch: Fetch =
         db.executemany("INSERT INTO funding_hl VALUES (?,?,?)", [(sym, *r) for r in d["funding_hl"]])
         counts[sym] = {k: len(v) for k, v in d.items()}
     blob = json.dumps(counts, sort_keys=True)
-    sid = hashlib.sha256(f"live:{as_of}:{universe_digest(universe)}:{blob}".encode()).hexdigest()[:12]
+    sid = hashlib.sha256(f"{source}:{as_of}:{universe_digest(universe)}:{blob}".encode()).hexdigest()[:12]
     db.executemany("INSERT INTO meta VALUES (?,?)", [
-        ("snapshot_id", sid), ("as_of", str(as_of)), ("source", "live"), ("hours", str(hours)),
-        ("counts", blob),
-    ] + ([("historical", "1")] if historical else []))
+        ("snapshot_id", sid), ("as_of", str(as_of)), ("source", source), ("hours", str(hours)),
+        ("counts", blob), ("venue", "Hyperliquid" if source == "hyperliquid" else "Binance"),
+    ] + ([("unavailable_topics", json.dumps({"oi_check": "no OI history on this venue",
+                                           "flow": "no taker flow history on this venue",
+                                           "xvenue": "no Binance comparison data on this venue"}))]
+         if source == "hyperliquid" else []) + ([("historical", "1")] if historical else []))
     db.commit()
     db.close()
     os.replace(tmp, path)
