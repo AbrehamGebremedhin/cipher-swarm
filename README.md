@@ -10,7 +10,9 @@ This is a learning project: the point is the coordination substrate and verifiab
 
 ```bash
 python -m cipher_swarm snapshot --out snap.db                       # synthetic data
-python -m cipher_swarm snapshot --out snap.db --source live         # Binance + Hyperliquid public APIs (untested, see below)
+python -m cipher_swarm snapshot --out snap.db --source live         # Binance + Hyperliquid public APIs
+python -m cipher_swarm snapshot --out hl.db --source hyperliquid    # Hyperliquid only; no Binance access or keys
+python -m cipher_swarm preflight --source hyperliquid               # Binance check is SKIP
 python -m cipher_swarm run --db swarm.db --snapshot snap.db --workers 4 --out brief.json \
     --alloc-out allocation.json --defense-out defense.json            # local ledger by default
 python -m cipher_swarm run ... --ledger hedera:testnet               # needs HEDERA_OPERATOR_ID / HEDERA_OPERATOR_KEY
@@ -276,6 +278,8 @@ With the mock this only rediscovers the 5 rigor cues the mock was programmed to 
 
 **Nothing in this repo proves value on real markets.** This is the one check that has been run on real data, and it did not flatter the forecaster.
 
+The Jan–Apr Binance result is not comparable with the Hyperliquid-only forward test: prices, funding and available topics differ by venue. Applying Hyperliquid results to Binance or Cipher v2 is an untested assumption.
+
 **What was run.** A walk-forward over real Binance and Hyperliquid history: 24 coins, a forecast every 72 hours from 1 January to about 1 May 2026 (41 cut-offs), each scored against what actually happened next. No model was called. The snapshot was built with `snapshot --source live --as-of 2026-05-08 --hours 4488`. That mode leaves out open interest, taker flow and predicted funding, because those endpoints only serve "now" and filling a spring window with October values would be lookahead. So this tested the version of the system with the least information.
 
 **What it found**, comparing the ensemble with a base-rate forecaster that only uses outcomes already known at each cut-off (`python -m cipher_swarm calibration --scores scores.db`):
@@ -299,11 +303,18 @@ With the mock this only rediscovers the 5 rigor cues the mock was programmed to 
 
 ```bash
 ./daily.sh                                  # live snapshot, resolve what is due, record today's forecasts, write a calibration report
+SWARM_DAILY_SOURCE=hyperliquid ./daily.sh   # Hyperliquid-only forward test, including on Binance-blocked hosts
 SWARM_DAILY_LLM=deepseek ./daily.sh         # real research model instead of the free mock (about 450k tokens a day)
 python -m cipher_swarm calibration --scores runs/daily/scores.db     # causal benchmark, bootstrap interval, calibration buckets
 ```
 
-`daily.sh` writes to `runs/daily/`. It stops with a clear message and a non-zero exit on a Binance 403/451, finds `uv` even under cron's minimal PATH, and gives a same-day rerun its own run id. `SWARM_DAILY_SOURCE=synthetic` runs it with no network (testing only). Installing the cron entry is left to you; the top of the script has an example line.
+`daily.sh` writes to `runs/daily/`. With its default `live` source it stops on a Binance 403/451; `SWARM_DAILY_SOURCE=hyperliquid` selects the Hyperliquid snapshot and skips the Binance preflight check. It finds `uv` even under cron's minimal PATH and gives a same-day rerun its own run id. `SWARM_DAILY_SOURCE=synthetic` runs it with no network (testing only). Use separate `SWARM_DAILY_DIR` directories and scoreboards for each venue. To schedule Hyperliquid yourself (create `runs/daily/` first):
+
+```cron
+5 0 * * *  cd <repo> && SWARM_DAILY_SOURCE=hyperliquid ./daily.sh >> runs/daily/cron.log 2>&1
+```
+
+The scoreboard stores the venue on its first write and refuses forecasts or signals from a different venue. Legacy scoreboards without a venue accept the first venue they see; their older rows still have unknown provenance. Start a fresh scoreboard when that uncertainty matters.
 
 ## Ledger (Hedera) and the defense round
 
@@ -368,12 +379,18 @@ To try it on testnet:
 - The verifier recomputes with the same tool code. It catches wrong numbers, labels, evidence and symbols, but **not** a bug inside a tool. That's why `tests/test_quant.py` checks each formula against a known parameter, closed form or simulation. Mutation checks were run: breaking the reflection factor, half-life formula, OI bound, conservative sigma or Yang–Zhang weight each fails a test.
 - Research summary behind these tools (see the chat that produced this): funding-only views miss that most perp-arbitrage profit comes from the price gap closing. Pretrained forecasting models and LLM sentiment showed little or no out-of-sample edge in the studies found. Open interest is misreported on some exchanges.
 
-## Live data (`--source live`)
+## Live data (`--source live` or `--source hyperliquid`)
 
-The parse and join layer is tested against API-shaped fixtures (`tests/test_live.py`). The network path has **never run**: the build sandbox blocks outbound requests. Expect small fixes on first run. Notes:
+The parse and join layer is tested against API-shaped fixtures (`tests/test_live.py`). `live` uses Binance prices and funding plus Hyperliquid comparison funding. `hyperliquid` uses only public Hyperliquid data, preserves Binance-style IDs such as `BTCUSDT`, and records `source="hyperliquid"`, `venue="Hyperliquid"` in snapshot metadata; forecasts and signals identify their venue. Notes:
+- Hyperliquid supplies hourly candles and funding; `fundingHistory.premium` is the basis proxy, and current predicted funding comes from `predictedFundings` (`HlPerp`).
+- Hyperliquid has no exported OI history or taker flow. `oi_check` and `flow` report explained **no data**, not failures; `xvenue` is also unavailable without Binance comparison data. Coverage counts available cells separately, and `daily.sh` can succeed with these unavailable topics.
+- `--as-of` sets `endTime` on every paged history request and excludes rows at or after the cutoff. Historical snapshots omit current predicted funding. Hyperliquid retains roughly 5,000 recent hourly candles; paging cannot reconstruct older missing candles.
+- These results describe Hyperliquid prices and funding. Transfer to Binance/Cipher v2 is an assumption, and the Jan–Apr Binance result is not comparable.
 - Binance `openInterestHist` only serves about the last 30 days. Start polling and storing it now if you want history.
 - Some Hyperliquid coin names differ from Binance symbols; map them in `live.HL_COIN_OVERRIDES`.
 - Only trading-universe symbols are exported. Training-only symbols never enter a snapshot.
+
+`python tools/venue_gap.py` compares the last 30 days of funding on both venues, prints annualised means, daily-mean correlation and absolute APR differences, and writes `runs/venue_gap.json`. Run it manually on a host that can reach both APIs; it is not a CI check.
 
 ## UI
 

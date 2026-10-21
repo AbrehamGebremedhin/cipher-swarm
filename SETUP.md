@@ -76,7 +76,31 @@ python3 -m cipher_swarm preflight                  # PASS for python, disk, bina
 mkdir -p runs/live
 python3 -m cipher_swarm snapshot --source live --out runs/live/snap.db
 ```
-Takes 2 to 4 minutes. If Binance fails with 403 or 451, that network is region-blocked. Your laptop in Addis may be fine; if not, build the snapshot on a machine that works and copy `snap.db` over. Everything after the snapshot works offline.
+Takes 2 to 4 minutes. If Binance fails with 403 or 451, that network is region-blocked. Use the Hyperliquid-only source on that host (free, no keys):
+
+```bash
+python3 -m cipher_swarm preflight --source hyperliquid   # Binance: SKIP; Hyperliquid must PASS
+mkdir -p runs/hyperliquid
+python3 -m cipher_swarm snapshot --source hyperliquid --out runs/hyperliquid/snap.db
+```
+
+Run section 4 with `runs/hyperliquid/` paths. Snapshot metadata, forecasts and signals name Hyperliquid as their venue. The source uses hourly candles and funding, with `fundingHistory.premium` as the basis proxy. It has no OI history or taker flow: `oi_check`, `flow` and the unavailable Binance comparison `xvenue` report explained **no data**, not failures. Coverage counts available cells separately.
+
+`--as-of YYYY-MM-DD` bounds every paged history request with `endTime` and excludes rows at or after that cutoff; historical snapshots omit current predicted funding. Hyperliquid retains roughly 5,000 recent hourly candles, so paging cannot recover older missing candles. These are Hyperliquid research results; applying them to Binance/Cipher v2 is an assumption. The Jan–Apr Binance result is not comparable.
+
+Keep separate scoreboards and output directories for each venue. The scoreboard stores the venue on first write and refuses forecasts or signals from another venue. A legacy scoreboard without a venue accepts the first venue it sees, but older rows have unknown provenance; use a fresh one for an unambiguous test.
+
+For the daily Hyperliquid forward test:
+
+```bash
+SWARM_DAILY_SOURCE=hyperliquid ./daily.sh
+```
+
+`SWARM_DAILY_DIR` selects a separate output directory when needed. To install cron yourself, first create `runs/daily/` and use:
+
+```cron
+5 0 * * *  cd <repo> && SWARM_DAILY_SOURCE=hyperliquid ./daily.sh >> runs/daily/cron.log 2>&1
+```
 
 Then rerun the section 4 command with `runs/live/` paths. The mock model still answers, so it stays free; the market data is real.
 
@@ -119,6 +143,8 @@ Put them in a `.env` file in the repo root (`cp .env.example .env`); it is git-i
 | `SWARM_LEDGER_TOPIC` | Reuse one Hedera topic across runs |
 | `SWARM_MODELS` | Comma list of models for the forecaster pool |
 | `SWARM_ROUTE`, `SWARM_META` | Forecast routing and meta-labeling switches |
+| `SWARM_DAILY_SOURCE` | Daily source: `live` (default), `hyperliquid` (no Binance), or `synthetic` (offline test) |
+| `SWARM_DAILY_DIR` | Daily output directory and scoreboard; use a separate directory per venue |
 
 ## Housekeeping
 
@@ -135,7 +161,7 @@ Fees, leverage, limits and the coin list in `cipher_swarm/rules.py` are placehol
 | Symptom | Fix |
 |---|---|
 | `Ran 226 tests` fails at import | Python older than 3.11 |
-| Binance 403 / 451 in preflight | Region block. Build the snapshot elsewhere and copy it |
+| Binance 403 / 451 in preflight | Use `preflight --source hyperliquid` and `snapshot --source hyperliquid`, or build a Binance snapshot on a host that accepts it |
 | `database is locked` | A previous run is still alive. Check with `status`, then `kill`, or delete the run's `.db` files |
 | Hedera preflight fails on SDK | `uv sync` |
 | Many `malformed model output` with DeepSeek | Prompt or format mismatch for that model; see `TESTING.md` stage 4 |
