@@ -202,6 +202,17 @@ def main(argv=None) -> int:
     elif a.cmd == "run":
         uni = load_universe(a.universe)
         syms = trading_symbols(uni) if a.symbols == "all" else a.symbols.split(",")
+        from .scoreboard import Scoreboard
+        scores = a.scores or os.path.join(os.path.dirname(os.path.abspath(a.db)), "scores.db")
+        venue_snapshot, venue_board = Snapshot(a.snapshot), Scoreboard(scores)
+        try:
+            venue_board.ensure_venue(venue_snapshot.venue)
+        except ValueError as e:
+            print(str(e), file=sys.stderr)
+            return 2
+        finally:
+            venue_snapshot.close()
+            venue_board.close()
         store = Store(a.db)
         rid = a.run_id or f"run-{int(time.time())}"
         ledger_spec = None if a.no_ledger else (a.ledger or "local:" + os.path.join(os.path.dirname(os.path.abspath(a.db)), "ledger.db"))
@@ -213,7 +224,6 @@ def main(argv=None) -> int:
                 cutoff = (int(Snapshot(a.snapshot).as_of) // 3600 - int(a.cutoff.split(":")[1])) * 3600.0
             else:
                 cutoff = float(a.cutoff)
-        scores = a.scores or os.path.join(os.path.dirname(os.path.abspath(a.db)), "scores.db")
         topics = list(TOPICS) if a.topics == "all" else a.topics.split(",")
         bad = [t for t in topics if t not in TOPICS]
         if bad:

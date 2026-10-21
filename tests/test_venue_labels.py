@@ -14,6 +14,22 @@ UNI = {"trading": {"t": ["BTCUSDT"]}}
 
 
 class TestVenueLabels(unittest.TestCase):
+    def test_cli_refuses_mixed_venue_before_running_research(self):
+        from unittest.mock import patch
+        from cipher_swarm.cli import main
+        from cipher_swarm.scoreboard import Scoreboard
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "snap.db")
+            build_snapshot(path, UNI)
+            scores = os.path.join(directory, "scores.db")
+            board = Scoreboard(scores)
+            board.ensure_venue("Hyperliquid")
+            board.close()
+            with patch("cipher_swarm.cli._load_dotenv"), patch("cipher_swarm.cli.run_swarm") as run:
+                self.assertEqual(main(["run", "--snapshot", path, "--scores", scores,
+                                       "--db", os.path.join(directory, "run.db"),
+                                       "--out", os.path.join(directory, "brief.json"), "--no-ledger"]), 2)
+                run.assert_not_called()
 
     def test_old_binance_text_and_hyperliquid_text_and_reports(self):
         with tempfile.TemporaryDirectory() as directory:

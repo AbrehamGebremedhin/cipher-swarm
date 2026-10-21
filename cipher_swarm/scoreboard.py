@@ -100,6 +100,13 @@ class Scoreboard:
     def set_state(self, k: str, v):
         self.db.execute("INSERT INTO state(k, v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, json.dumps(v)))
 
+    def ensure_venue(self, venue: str):
+        """Claim an unknown database once; never mix venue-specific scores or reputation."""
+        self.db.execute("INSERT OR IGNORE INTO state(k, v) VALUES ('venue', ?)", (json.dumps(venue),))
+        stored = self.get_state("venue")
+        if stored != venue:
+            raise ValueError(f"scoreboard venue is {stored}; refusing {venue} data; use a separate scores.db")
+
     def rm_offset(self, kind: str = "vol24") -> float:
         return self.get_state(f"rm:{kind}", {"c": 0.0})["c"]
 
@@ -115,6 +122,7 @@ class Scoreboard:
         """Store a run's forecast report. With require_commit, the committed digest must match the doc."""
         if require_commit and (not committed or committed.get("forecast_digest") != doc["digest"]):
             raise ValueError("forecast report is not committed on the ledger with this digest; refusing to record")
+        self.ensure_venue(doc.get("venue", "Binance"))
         n = 0
         for f in doc["forecasts"]:
             fid = f"{doc['run_id']}|{f['qid']}"
@@ -130,6 +138,7 @@ class Scoreboard:
         return [{"fid": r[0], **json.loads(r[1])} for r in rows]
 
     def resolve_all(self, full_snapshot) -> dict:
+        self.ensure_venue(full_snapshot.venue)
         done = unresolvable = 0
         for f in self.due(full_snapshot.as_of):
             out = F.resolve(full_snapshot, f)
