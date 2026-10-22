@@ -33,7 +33,9 @@ The first tab draws the run as a scene. Tasks wait as cubes in a pool on the flo
 - every event drops a block onto the chain
 - an anchor folds its range into a Merkle tree and flies the root to the beacon, showing the HCS sequence and consensus time
 
-Challenge, defense and judging arc between stations, and forecast members pool into p_final. A narration panel says each step in words (also to screen readers). Click any cube, station or block for details.
+Challenge, defense and judging arc between stations, and forecast members pool into p_final. A narration panel says each step in words (also to screen readers). Click any cube, station or block for details; a task waiting at a worker's station opens too. On a touch screen a tap that moves less than 8px selects (more is an orbit drag), and a fingertip reaches about 22px around it.
+
+**Tasks** (in the stage's toolbar) lists the tasks at the playhead: running, waiting to retry and recently finished, with a search by symbol or topic. Every row opens the same details as the cube. At the end of a finished run, when nothing is waiting or running, a hint points there.
 
 - **Story** (default) gives every step a readable slot, so time is compressed and a 24-coin run takes about ten minutes at 4×. **Real time** keeps true timing and bundles bursts ("+7"). The toggle sits beside the speed control and applies to every view.
 - **Live** in story mode runs a little behind the swarm and speeds up to catch up. A "behind by N events" badge shows the lag, and **skip** jumps to now.
@@ -56,7 +58,7 @@ Keys: `space` play/pause, `1`–`5` views, `L` live, `Esc` close, arrows on the 
 
 ## On a phone
 
-At 700px and narrower the run view is laid out for a phone. The five views sit in a bottom tab bar, the header shrinks to the run id, its state and a progress bar, and details open as bottom sheets: you can drag them down, close them, or scroll them. Forecasts is a table that scrolls sideways with the symbol column pinned. Swarm opens as a 2D summary (the narration and what each worker is doing), and **Open 3D** loads three.js only when you ask. In 3D on a small screen, labels that would overlap are hidden, most important first. Wider screens look the same as before.
+At 700px and narrower the run view is laid out for a phone. The five views sit in a bottom tab bar, the header shrinks to the run id, its state and a progress bar, and details open as bottom sheets: you can drag them down, close them, or scroll them. Forecasts is a table that scrolls sideways with the symbol column pinned. Swarm opens as a 2D summary: the narration, what each worker is doing, the tasks at the playhead (with search) and the latest ledger blocks, each row opening its details. **Open 3D** loads three.js only when you ask, and the browser remembers whether you last chose 2D or 3D. In 3D on a small screen, labels that would overlap are hidden, most important first. Wider screens look the same as before.
 
 To open the UI from a phone, serve it on your network (`python ui/serve.py --host 0.0.0.0`) and browse to `http://<your-ip>:8765`. Browsers only provide WebCrypto on https or localhost, so on plain http over the network the chain check uses a built-in JavaScript SHA-256 that produces the same hashes. The header shows `Verifying n/N` while it runs and `Verified N/N` when it finishes. If the check cannot run at all, the header says `Not verified` and gives the reason.
 
@@ -75,6 +77,8 @@ python ui/serve.py export --root runs/ --out ui/public/data && (cd ui && npm run
 ```
 
 `ui/dist` then works from any static host, with History replay only. It is the same app: it falls back to `data/` when no server answers.
+
+Rebuilding `ui/dist` in place while a page is open replaces the hashed asset names that page still refers to. `serve.py` answers those with 404 (not with `index.html`), and the Swarm stage then offers a reload instead of failing with a MIME-type error.
 
 ## Development
 

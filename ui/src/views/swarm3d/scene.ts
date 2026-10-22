@@ -17,6 +17,7 @@ import {
   stationPositions, type Vec3,
 } from "./layout";
 import { researchFor, stage2For } from "./narrate";
+import { TapTracker, hitOffsets } from "./pointer";
 
 export function webglAvailable(): boolean {
   try {
@@ -276,7 +277,9 @@ export class SceneManager {
   private mat4 = new THREE.Matrix4();
   private tmpC = new THREE.Color();
   private ray = new THREE.Raycaster();
-  private down: { x: number; y: number } | null = null;
+  private taps = new TapTracker();
+  /** Task each worker's cradle shows (last frame), or -1. */
+  private held: number[] = [];
   private hoverAt = 0;
   autoRotate: boolean;
   /** Rolling cost of the scene's own JavaScript per frame, in ms (excludes GPU raster). */
@@ -323,18 +326,28 @@ export class SceneManager {
     cv.addEventListener("pointerdown", this.onDown);
     cv.addEventListener("pointerup", this.onUp);
     cv.addEventListener("pointermove", this.onMove);
+    cv.addEventListener("pointercancel", this.onCancel);
     this.raf = requestAnimationFrame(this.frame);
   }
 
-  /** Client coordinates of a station or a task's pool slot (used by the end-to-end checks). */
-  screenOf(target: { worker?: number; task?: number }): { x: number; y: number } | null {
-    let p: Vec3 | undefined;
-    if (target.worker !== undefined) p = this.stations[target.worker] ? { ...this.stations[target.worker].pos, y: 1.9 } : undefined;
-    if (target.task !== undefined) p = this.slots[target.task];
+  /** Client coordinates of a station, a task's cube or an event's block as last drawn, or null when it is not
+   * on screen (hidden, in flight, off the chain or outside the canvas). Used by the end-to-end checks. */
+  screenOf(target: { worker?: number; task?: number; event?: number }): { x: number; y: number } | null {
+    let p: THREE.Vector3 | undefined;
+    if (target.worker !== undefined) p = this.stations[target.worker] ? V({ ...this.stations[target.worker].pos, y: 1.9 }) : undefined;
+    const drawn = (mesh: THREE.InstancedMesh, k: number) => {
+      if (k < 0 || k >= mesh.count) return undefined;
+      mesh.getMatrixAt(k, this.mat4);
+      return new THREE.Vector3().setFromMatrixScale(this.mat4).x < 0.01 ? undefined : new THREE.Vector3().setFromMatrixPosition(this.mat4);
+    };
+    if (target.task !== undefined) p = drawn(this.pool, target.task);
+    if (target.event !== undefined) p = drawn(this.chain, this.host.session.clock.index - target.event);
     if (!p) return null;
-    const v = V(p).project(this.camera);
+    const v = p.project(this.camera);
     const r = this.renderer.domElement.getBoundingClientRect();
-    return { x: r.left + ((v.x + 1) / 2) * r.width, y: r.top + ((1 - v.y) / 2) * r.height };
+    const x = r.left + ((v.x + 1) / 2) * r.width;
+    const y = r.top + ((1 - v.y) / 2) * r.height;
+    return v.z < 1 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom ? { x, y } : null;
   }
 
   setAutoRotate(on: boolean) {
@@ -511,6 +524,7 @@ export class SceneManager {
       const cradle = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.9, 0.9), new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.25, roughness: 0.4 }));
       cradle.position.y = CRADLE_Y;
       cradle.visible = false;
+      cradle.userData = { kind: "cradle", w };
       g.add(cradle);
       const el = document.createElement("div");
       el.className = "l3d station";
@@ -557,39 +571,54 @@ export class SceneManager {
   }
 
   // ------------------------------------------------------------------ picking
-  private pick(clientX: number, clientY: number): Selection | null {
+  /** What is under a point. `coarse` (touch, pen) also tries rings around it, nearest first, so a fingertip
+   * that lands next to a small cube still gets it. */
+  private pick(clientX: number, clientY: number, coarse = false): Selection | null {
+    // An InstancedMesh caches its bounding sphere the first time it is drawn (the renderer's depth sort computes
+    // it) or raycast, and setMatrixAt never invalidates it; the raycast rejects any ray that misses that sphere.
+    // The pool and the chain change every frame, and a replay draws its first frame at event 0 (no task planned,
+    // one block), so without this every cube and every block but the first stayed unclickable for good.
+    this.pool.computeBoundingSphere();
+    this.chain.computeBoundingSphere();
+    const targets: THREE.Object3D[] = [this.pool, this.chain];
+    for (const st of this.stations)
+      for (const c of st.group.children) if (c.userData.kind === "station" || (c.userData.kind === "cradle" && c.visible)) targets.push(c);
     const r = this.renderer.domElement.getBoundingClientRect();
-    const v = new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
-    this.ray.setFromCamera(v, this.camera);
-    const targets: THREE.Object3D[] = [this.pool, this.chain, ...this.stations.flatMap((s) => s.group.children.filter((c) => c.userData.kind === "station"))];
-    const hit = this.ray.intersectObjects(targets, false)[0];
-    if (!hit) return null;
     const m = this.host.session.model;
     const i = this.host.session.clock.index;
-    if (hit.object === this.pool && hit.instanceId !== undefined) return { type: "task", ti: hit.instanceId };
-    if (hit.object === this.chain && hit.instanceId !== undefined) {
-      const e = i - hit.instanceId;
-      return e >= 0 && e < m.length ? { type: "event", i: e } : null;
+    for (const [dx, dy] of hitOffsets(coarse)) {
+      const v = new THREE.Vector2(((clientX + dx - r.left) / r.width) * 2 - 1, -((clientY + dy - r.top) / r.height) * 2 + 1);
+      this.ray.setFromCamera(v, this.camera);
+      for (const hit of this.ray.intersectObjects(targets, false)) {
+        if (hit.object === this.pool && hit.instanceId !== undefined && hit.instanceId < m.tasks.length) return { type: "task", ti: hit.instanceId };
+        if (hit.object === this.chain && hit.instanceId !== undefined) {
+          const e = i - hit.instanceId;
+          if (e >= 0 && e < m.length) return { type: "event", i: e };
+        }
+        if (hit.object.userData.kind === "station") return { type: "worker", w: hit.object.userData.w };
+        if (hit.object.userData.kind === "cradle" && (this.held[hit.object.userData.w] ?? -1) >= 0) return { type: "task", ti: this.held[hit.object.userData.w] };
+      }
     }
-    if (hit.object.userData.kind === "station") return { type: "worker", w: hit.object.userData.w };
     return null;
   }
 
   private onDown = (e: PointerEvent) => {
-    this.down = { x: e.clientX, y: e.clientY };
+    this.taps.down(e.pointerId, e.clientX, e.clientY);
   };
 
   private onUp = (e: PointerEvent) => {
-    const d = this.down;
-    this.down = null;
-    if (!d || Math.abs(d.x - e.clientX) + Math.abs(d.y - e.clientY) > 5) return;
-    const s = this.pick(e.clientX, e.clientY);
+    if (!this.taps.up(e.pointerId, e.clientX, e.clientY)) return;
+    const s = this.pick(e.clientX, e.clientY, e.pointerType !== "mouse");
     if (s) this.host.select(s);
+  };
+
+  private onCancel = (e: PointerEvent) => {
+    this.taps.cancel(e.pointerId);
   };
 
   private onMove = (e: PointerEvent) => {
     const now = performance.now();
-    if (now - this.hoverAt < 60 || this.down) return;
+    if (now - this.hoverAt < 60 || this.taps.pressed || e.pointerType !== "mouse") return;
     this.hoverAt = now;
     const s = this.pick(e.clientX, e.clientY);
     this.renderer.domElement.style.cursor = s ? "pointer" : "grab";
@@ -683,6 +712,7 @@ export class SceneManager {
     // stations: what each worker holds at the playhead, or is still being shown working on
     const holding = this.holding(i);
     for (const a of actives) if (a.worker >= 0 && a.task >= 0 && holding[a.worker] < 0) holding[a.worker] = a.task;
+    this.held = holding;
     const tokens = new Map<number, number>();
     for (let w = 0; w < this.stations.length; w++) {
       const st = this.stations[w];

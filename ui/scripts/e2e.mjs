@@ -1,5 +1,5 @@
 // End-to-end check of the built UI against a running ui/serve.py, with screenshots.
-//   python ui/serve.py --root runs/ &   then   node ui/scripts/e2e.mjs [--live] [--base URL] [--out DIR]
+//   python ui/serve.py --root runs/ &   then   node ui/scripts/e2e.mjs [--live] [--base URL] [--out DIR] [--run RUN_ID]
 // --live also starts a fast mock swarm (python ui/setup.py --demo-live) and watches it from start to finish.
 // Exits non-zero on any failed check or console error.
 import { spawnSync } from "node:child_process";
@@ -40,7 +40,7 @@ async function scrub(page, frac) {
 }
 
 const runs = await (await fetch(`${BASE}/api/runs`)).json();
-const done = runs.runs.find((r) => r.status === "done");
+const done = runs.runs.find((r) => r.status === "done" && (!opt("--run") || r.run_id === opt("--run")));
 check("server lists runs", runs.runs.length > 0, `${runs.runs.length} runs`);
 if (!done) {
   console.error("no finished run to replay");
@@ -136,6 +136,203 @@ const runUrl = `${BASE}/#/run/${encodeURIComponent(done.db)}/${encodeURIComponen
   check("3D stage frame rate after adaptive resolution (software WebGL here; a GPU is faster)", perf.fps >= 10, `${perf.fps.toFixed(0)} fps at pixel ratio ${perf.ratio.toFixed(2)}`);
   await shot(p, "84-swarm-playing");
   await p.close();
+}
+
+// ---------------------------------------------------------------- Everything clickable opens its details
+// At 1440px with a mouse and at 390px with taps: a task cube, a chain block and a station in 3D (at 30% and at the
+// end of the run), a Task DAG node and a Workers lane bar. The details must open and still be open half a second
+// later (on a phone a tap's trailing click used to land on the new sheet's scrim and close it at once). The 3D
+// stage is mounted at event 0, as a replay opens: before the fix the cached bounding spheres of the pool and the
+// chain froze there and no cube or block (but the first) could ever be hit.
+{
+  const SHOTS = join(here, "..", "screenshots");
+  mkdirSync(SHOTS, { recursive: true });
+  for (const [w, h, touch] of [[1440, 900, false], [390, 844, true]]) {
+    const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: touch, isMobile: touch, deviceScaleFactor: touch ? 2 : 1 });
+    const p = await ctx.newPage();
+    p.on("console", (m) => m.type() === "error" && errors.push(`${p.url()}: ${m.text()}`));
+    p.on("pageerror", (e) => errors.push(`${p.url()}: ${e}`));
+    const tag = `${w}px`;
+    const press = (x, y) => (touch ? p.touchscreen.tap(x, y) : p.mouse.click(x, y));
+    // the kicker of the open details ("Ledger event", "Worker", a task's role), once it has stayed open 500ms
+    const details = async () => {
+      const sel = touch ? ".sheet .dr-head .kicker" : ".drawer .dr-head .kicker";
+      try {
+        await p.waitForSelector(sel, { timeout: 2000 });
+      } catch {
+        return "";
+      }
+      await sleep(500);
+      return (await p.locator(sel).count()) ? ((await p.locator(sel).first().textContent()) ?? "").trim() : ""; // not innerText: .kicker is upper-cased by CSS
+    };
+    const closeDetails = async () => {
+      await p.keyboard.press("Escape");
+      await sleep(300);
+    };
+    const seekFrac = (f) => p.evaluate((f) => { const s = window.__swarm; s.clock.pause(); s.clock.scrub(s.timebase.duration * f); }, f);
+    // a point where the canvas itself is on top (not the narration, the hint or a label)
+    const onCanvas = (target) =>
+      p.evaluate((target) => {
+        const m = window.__swarmScene;
+        const s = window.__swarm;
+        const free = (q) => q && document.elementFromPoint(q.x, q.y)?.classList.contains("swarm-gl");
+        if (target === "task") {
+          for (let ti = 0; ti < s.model.tasks.length; ti += 7) {
+            const q = m.screenOf({ task: ti });
+            if (free(q)) return q;
+          }
+        } else if (target === "event") {
+          for (let k = 0; k < 120; k += 3) {
+            const q = m.screenOf({ event: s.clock.index - k });
+            if (free(q)) return q;
+          }
+        } else {
+          for (let wk = 0; wk < s.model.workers.length; wk++) {
+            const q = m.screenOf({ worker: wk });
+            if (free(q)) return q;
+          }
+        }
+        return null;
+      }, target);
+
+    await p.goto(runUrl);
+    await p.waitForSelector(".runbar");
+    if (touch) await p.click(".tabrow button:has-text('Open 3D')");
+    await p.waitForFunction(() => window.__swarm && window.__swarmScene, null, { timeout: 30000 });
+    await sleep(800); // the first frames are drawn at event 0, as a replay opens
+    const fails = [];
+    for (const f of [0.3, 1]) {
+      await seekFrac(f);
+      await sleep(700);
+      for (const [target, want] of [["task", (k) => k && !/worker|ledger event/i.test(k)], ["event", (k) => k === "Ledger event"], ["worker", (k) => /worker/i.test(k)]]) {
+        const q = await onCanvas(target);
+        if (!q) {
+          fails.push(`${target} at ${f * 100}%: none on screen`);
+          continue;
+        }
+        await press(q.x, q.y);
+        const k = await details();
+        if (!want(k)) fails.push(`${target} at ${f * 100}%: ${k ? `opened "${k}"` : "nothing opened"}`);
+        if (f === 1 && target === "task") await (touch ? p.screenshot({ path: join(SHOTS, "390-swarm-3d-task-sheet.png") }) : shot(p, "85-swarm-task-drawer"));
+        await closeDetails();
+      }
+    }
+    check(`${tag}: a task cube, a chain block and a station in 3D open their details (at 30% and at the end)`, !fails.length, fails.join(" | "));
+
+    // the end of a finished run: a hint, and the task list it points to
+    const hint = await p.locator(".sw-hint").count();
+    if (hint) await (touch ? p.screenshot({ path: join(SHOTS, "390-swarm-3d-end-hint.png") }) : p.screenshot({ path: join(SHOTS, "1440-swarm-end-hint.png") }));
+    await p.click(".sw-hint .link-btn").catch(() => {});
+    await sleep(400);
+    const listed = await p.locator(touch ? ".sheet .tl-row" : ".tasks-panel .tl-row").count();
+    if (listed) await (touch ? p.screenshot({ path: join(SHOTS, "390-tasks-sheet.png") }) : p.screenshot({ path: join(SHOTS, "1440-tasks-panel.png") }));
+    await p.locator(touch ? ".sheet .tl-row" : ".tasks-panel .tl-row").first().click().catch(() => {});
+    const fromList = await details();
+    check(`${tag}: at the end of the run a hint opens the task list, and a row opens the task`, hint === 1 && listed > 0 && !!fromList && !/worker|ledger event/i.test(fromList), `hint ${hint}, rows ${listed}, opened "${fromList}"`);
+    await closeDetails();
+    if (!touch) await p.click(".tasks-panel .tp-head button");
+    // search by symbol or topic
+    await p.click(".tabrow button:has-text('Tasks')");
+    await p.fill(".tl-search", "BTC");
+    await sleep(300);
+    const found = await p.locator(".tl-row").allInnerTexts();
+    check(`${tag}: task search by symbol lists only that symbol's tasks`, found.length > 0 && found.every((t) => t.includes("BTC")), `${found.length} rows`);
+    if (touch) await p.click(".sheet-close");
+    else await p.click(".tasks-panel .tp-head button");
+
+    // Task DAG and Workers: find a node or a bar by hover (the cursor turns to a pointer), then click or tap it
+    const findHot = async (sel) => {
+      const box = await p.locator(sel).boundingBox();
+      for (let gy = 0.15; gy < 0.9; gy += 0.07)
+        for (let gx = 0.05; gx < 0.95; gx += 0.03) {
+          const x = box.x + box.width * gx;
+          const y = box.y + box.height * gy;
+          await p.mouse.move(x, y);
+          if ((await p.locator(sel).evaluate((c) => c.style.cursor)) === "pointer") return { x, y };
+        }
+      return null;
+    };
+    for (const [tab, sel, what] of [["dag", "canvas.dag-canvas", "a Task DAG node"], ["lanes", ".view-canvas canvas", "a Workers lane bar"]]) {
+      await p.click(`#tab-${tab}`);
+      // phones open the DAG as its Stages table: switch to the node graph to tap a node
+      if (tab === "dag" && (await p.locator(".seg[aria-label='DAG mode'] button[aria-pressed=false]:has-text('Tasks')").count()))
+        await p.click(".seg[aria-label='DAG mode'] button:has-text('Tasks')");
+      await seekFrac(0.6);
+      await sleep(600);
+      const q = await findHot(sel);
+      let k = "";
+      if (q) {
+        await press(q.x, q.y);
+        k = await details();
+        await closeDetails();
+      }
+      check(`${tag}: ${what} opens the task's details`, !!k && !/worker|ledger event/i.test(k), q ? `opened "${k}"` : "no node found");
+    }
+
+    if (touch) {
+      // the 2D summary: every row opens the same sheet (workers, recent steps, tasks at the playhead, latest blocks)
+      await p.click("#tab-swarm");
+      await p.click(".tabrow button:has-text('2D summary')");
+      await seekFrac(0.3);
+      await sleep(500);
+      const bad = [];
+      for (const [sel, name] of [[".sw-worker", "worker"], [".narration.inline .nar-row", "recent step"], [".sw-tasks .tl-row", "task"], [".sw-block", "block"]]) {
+        const row = p.locator(sel).first();
+        if (!(await row.count())) {
+          bad.push(`${name}: no row`);
+          continue;
+        }
+        await row.scrollIntoViewIfNeeded();
+        await row.tap();
+        if (!(await details())) bad.push(`${name}: nothing opened`);
+        await closeDetails();
+      }
+      await p.locator(".sw-blocks").scrollIntoViewIfNeeded();
+      await p.screenshot({ path: join(SHOTS, "390-swarm-2d-rows.png") });
+      check("390px: every 2D summary row (worker, recent step, task, block) opens its details", !bad.length, bad.join(" | "));
+
+      // the 2D/3D choice is remembered per browser
+      await p.click(".tabrow button:has-text('Open 3D')");
+      await p.waitForFunction(() => window.__swarmScene, null, { timeout: 30000 });
+      await p.reload();
+      await p.waitForSelector(".runbar");
+      const reopened3d = await p.waitForFunction(() => document.querySelector(".swarm-gl"), null, { timeout: 30000 }).then(() => true, () => false);
+      await p.click(".tabrow button:has-text('2D summary')");
+      await p.reload();
+      await p.waitForSelector(".runbar");
+      await sleep(800);
+      const back2d = (await p.locator(".swarm-2d").count()) === 1 && (await p.locator(".swarm-gl").count()) === 0;
+      check("390px: the 2D/3D choice is remembered across a reload", reopened3d && back2d, `3D after reload ${reopened3d}, 2D after reload ${back2d}`);
+    }
+    await ctx.close();
+  }
+
+  // storage that throws (private mode, blocked site data): the Swarm view still renders and switches
+  {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    await ctx.addInitScript(() => Object.defineProperty(window, "localStorage", { get() { throw new Error("storage denied"); } }));
+    const p = await ctx.newPage();
+    const own = [];
+    p.on("pageerror", (e) => own.push(String(e)));
+    await p.goto(runUrl);
+    await p.waitForSelector(".swarm-2d .sw-worker", { timeout: 20000 }).catch(() => {});
+    const summary = await p.locator(".swarm-2d .sw-worker").count();
+    await p.click(".tabrow button:has-text('Open 3D')").catch(() => {});
+    const gl = await p.waitForFunction(() => document.querySelector(".swarm-gl"), null, { timeout: 30000 }).then(() => true, () => false);
+    check("390px: with storage that throws, the 2D summary renders and 3D still opens", summary > 0 && gl && !own.length, `rows ${summary}, 3D ${gl}, errors ${own.join(" | ")}`);
+    await ctx.close();
+  }
+
+  // a tab opened before ui/dist was rebuilt asks for a scene chunk that is gone: say so and offer a reload
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await ctx.route("**/assets/scene-*.js", (r) => r.fulfill({ status: 404, contentType: "text/plain", body: "not found" }));
+    const p = await ctx.newPage(); // its expected 404 is not collected as a console error
+    await p.goto(runUrl);
+    const reload = await p.waitForSelector(".swarm-stage .empty button:has-text('Reload')", { timeout: 20000 }).then(() => true, () => false);
+    check("a missing 3D chunk (stale tab after a rebuild) shows a Reload button", reload);
+    await ctx.close();
+  }
 }
 
 // ---------------------------------------------------------------- Replay: every view at 0/25/60/100%

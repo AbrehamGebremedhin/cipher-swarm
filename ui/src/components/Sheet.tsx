@@ -7,6 +7,10 @@ export function Sheet({ label, onClose, children, className = "" }: { label: str
   const panel = useRef<HTMLDivElement>(null);
   const drag = useRef<{ y: number; t: number; id: number } | null>(null);
   const [dy, setDy] = useState(0);
+  // The scrim closes the sheet only for a press that began on it. A tap that opens the sheet on pointerup (the
+  // 3D stage, the task graph) is followed by the browser's click at the same spot, which now lands on the scrim:
+  // without this check that click closed the sheet before it was ever seen.
+  const pressedScrim = useRef(false);
   useEffect(() => {
     panel.current?.focus();
   }, []);
@@ -31,7 +35,15 @@ export function Sheet({ label, onClose, children, className = "" }: { label: str
 
   return createPortal(
     <div className={`sheet-layer ${className}`}>
-      <div className="sheet-scrim" onClick={onClose} aria-hidden="true" />
+      <div
+        className="sheet-scrim"
+        onPointerDown={() => (pressedScrim.current = true)}
+        onClick={() => {
+          if (pressedScrim.current) onClose();
+          pressedScrim.current = false;
+        }}
+        aria-hidden="true"
+      />
       <div
         className={`sheet ${dy ? "dragging" : ""}`}
         role="dialog"

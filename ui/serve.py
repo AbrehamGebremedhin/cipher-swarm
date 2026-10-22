@@ -688,7 +688,13 @@ class Handler(BaseHTTPRequestHandler):
         base = DIST.resolve()
         rel = path.lstrip("/") or "index.html"
         f = (base / rel).resolve()
-        if base not in f.parents and f != base or not f.is_file():
+        inside = base in f.parents or f == base
+        if inside and not f.is_file() and Path(rel).suffix:
+            # A missing file (an asset hash from before `npm run build` replaced dist, asked for by a tab opened
+            # earlier) is a 404, not index.html: served as the script it was asked for, HTML fails as a MIME
+            # error the page cannot explain. The page offers a reload instead.
+            return self._send(404, b"not found (the UI was rebuilt: reload the page)", "text/plain")
+        if not inside or not f.is_file():
             f = base / "index.html"  # SPA fallback; also refuses traversal
         if not f.is_file():
             return self._send(404, b"ui/dist not built: run `npm run build` in ui/ (or use the Vite dev server)",
