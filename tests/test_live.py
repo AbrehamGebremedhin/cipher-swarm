@@ -1,13 +1,18 @@
 """The exporter's network path is untested here (no network). These tests feed it fake
 responses in the exact shapes the APIs return and check parsing, joining and that every
 research tool runs on the resulting snapshot."""
+import contextlib
+import email.message
+import io
 import json
 import math
 import os
 import random
 import tempfile
 import unittest
+import urllib.error
 import urllib.parse
+from unittest import mock
 
 from cipher_swarm import live
 from cipher_swarm.rules import TOPICS
@@ -283,6 +288,110 @@ class TestHyperliquid(unittest.TestCase):
                                      [] if historical else ["hyperliquid"])
                 finally:
                     snap.close()
+
+
+class Opener:
+    """Fake urlopen: raises each queued error in turn, then serves the payload."""
+
+    def __init__(self, errors, payload=b"[]"):
+        self.errors, self.payload, self.calls = list(errors), payload, 0
+
+    def __call__(self, req, timeout):
+        self.calls += 1
+        if self.errors:
+            raise self.errors.pop(0)
+        return io.BytesIO(self.payload)
+
+
+def http_error(code, retry_after=None):
+    headers = email.message.Message()
+    if retry_after is not None:
+        headers["Retry-After"] = retry_after
+    return urllib.error.HTTPError(live.HYPERLIQUID, code, "error", headers, None)
+
+
+FUNDING = {"type": "fundingHistory", "coin": "BTC", "startTime": 0}
+
+
+class TestHttpRetry(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.dict(os.environ, {"SWARM_HL_PAUSE": "0"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.sleeps = []
+
+    def fetch(self, opener, url=live.HYPERLIQUID, body=FUNDING, **kw):
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                return live.http_fetch(url, body, sleep=self.sleeps.append, opener=opener, **kw)
+        finally:
+            self.log = err.getvalue().splitlines()
+
+    def test_429_twice_then_success(self):
+        opener = Opener([http_error(429), http_error(429)], b'[{"time": 1}]')
+        self.assertEqual(self.fetch(opener), [{"time": 1}])
+        self.assertEqual(opener.calls, 3)
+        self.assertEqual(len(self.sleeps), 2)
+        self.assertTrue(2.0 <= self.sleeps[0] <= 2.5 and 4.0 <= self.sleeps[1] <= 5.0, self.sleeps)
+        self.assertEqual(len(self.log), 2)
+        self.assertIn("symbol=BTC attempt=1/6 wait=", self.log[0])
+        self.assertIn("fundingHistory", self.log[0])
+
+    def test_429_forever_fails_after_the_attempt_limit(self):
+        opener = Opener([http_error(429)] * 100)
+        with self.assertRaisesRegex(live.FetchError, r"Hyperliquid fundingHistory for BTC failed after 6 attempts"):
+            self.fetch(opener)
+        self.assertEqual(opener.calls, 6)
+        self.assertEqual(len(self.sleeps), 5)
+        for i, wait in enumerate(self.sleeps):
+            self.assertTrue(2.0 * 2 ** i <= wait <= min(60.0, 2.5 * 2 ** i), (i, wait))
+        self.assertEqual(len(self.log), 5)
+
+    def test_backoff_is_capped(self):
+        opener = Opener([http_error(503)] * 100)
+        with self.assertRaises(live.FetchError):
+            self.fetch(opener, attempts=9)
+        self.assertEqual(self.sleeps[-1], 60.0)
+
+    def test_geo_block_and_other_4xx_fail_at_once(self):
+        for code in (451, 403, 400, 404):
+            opener = Opener([http_error(code)] * 10)
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                self.fetch(opener)
+            self.assertEqual(caught.exception.code, code)
+            self.assertNotIsInstance(caught.exception, live.FetchError)
+            self.assertEqual(opener.calls, 1)
+        self.assertEqual(self.sleeps, [])
+
+    def test_retry_after_honored_and_capped(self):
+        opener = Opener([http_error(429, "7"), http_error(503, "900")])
+        self.fetch(opener)
+        self.assertEqual(self.sleeps, [7.0, 120.0])
+        self.assertIn("wait=7.0s", self.log[0])
+
+    def test_network_errors_and_timeouts_are_retried(self):
+        opener = Opener([urllib.error.URLError("reset"), TimeoutError("timed out")])
+        self.assertEqual(self.fetch(opener, url=live._q("/fapi/v1/fundingRate", symbol="ETHUSDT"), body=None), [])
+        self.assertEqual(len(self.sleeps), 2)
+        self.assertIn("Binance /fapi/v1/fundingRate symbol=ETHUSDT attempt=1/6", self.log[0])
+
+    def test_hyperliquid_requests_are_spaced(self):
+        with mock.patch.dict(os.environ, {"SWARM_HL_PAUSE": "0.25"}), mock.patch.object(live, "_last_hl", 0.0):
+            self.fetch(Opener([]))
+            self.fetch(Opener([]))
+            self.fetch(Opener([]), url=live._q("/fapi/v1/klines", symbol="BTCUSDT"), body=None)
+        self.assertEqual(len(self.sleeps), 1)
+        self.assertTrue(0.2 < self.sleeps[0] <= 0.25, self.sleeps)
+
+    def test_cli_exits_non_zero_with_a_clear_message(self):
+        from cipher_swarm.cli import main
+        failure = live.FetchError("Hyperliquid fundingHistory for BTC failed after 6 attempts: HTTP Error 429")
+        err = io.StringIO()
+        with mock.patch("cipher_swarm.cli._load_dotenv"), mock.patch.object(live, "export_snapshot", side_effect=failure), \
+                contextlib.redirect_stderr(err):
+            self.assertEqual(main(["snapshot", "--source", "hyperliquid", "--out", "fake.db"]), 1)
+        self.assertIn("snapshot failed: Hyperliquid fundingHistory for BTC failed after 6 attempts", err.getvalue())
 
 
 if __name__ == "__main__":

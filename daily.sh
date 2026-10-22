@@ -49,6 +49,7 @@ if command -v flock >/dev/null; then  # a slow snapshot must not overlap the nex
     exec 9>"$DIR/.lock"
     flock -n 9 || { echo "previous daily run still going, skipping"; exit 0; }
 fi
+rm -f -- "$SNAP".tmp*  # a crashed run's half-written snapshot (and its journal) must not block today's rerun
 
 # a rerun on the same day gets its own run id (and files) instead of colliding with the first
 RUN_ID="daily-$STAMP"

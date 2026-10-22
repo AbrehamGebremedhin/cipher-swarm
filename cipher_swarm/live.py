@@ -18,11 +18,16 @@ Known gaps to check on first run: Hyperliquid coin names differ for some assets
 """
 from __future__ import annotations
 
+import email.utils
 import hashlib
+import http.client
 import json
 import os
+import random
 import sqlite3
+import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Callable, Optional
@@ -37,19 +42,78 @@ HL_COIN_OVERRIDES: dict[str, str] = {}
 Fetch = Callable[[str, Optional[dict]], object]  # (url, json_body or None) -> parsed JSON
 
 
-def http_fetch(url: str, body: Optional[dict] = None, timeout: float = 20.0, retries: int = 3) -> object:
+class FetchError(RuntimeError):
+    """A request was still rate limited or unreachable after the last retry."""
+
+
+RETRY_ATTEMPTS = 6
+BACKOFF_START_S, BACKOFF_CAP_S, RETRY_AFTER_CAP_S = 2.0, 60.0, 120.0
+_last_hl = 0.0  # monotonic time of the last Hyperliquid request
+
+
+def hl_pause() -> float:
+    """Minimum gap between Hyperliquid requests (SWARM_HL_PAUSE seconds, default 0.25), on top of the per-call
+    pause, so paging every symbol stays under the rate limit."""
+    return float(os.environ.get("SWARM_HL_PAUSE", "0.25"))
+
+
+def _describe(url: str, body: Optional[dict]) -> tuple[str, str, str]:
+    """-> (venue, request type, symbol) for logs and errors."""
+    if body is not None:
+        coin = body.get("coin") or (body.get("req") or {}).get("coin") or "-"
+        return "Hyperliquid", str(body.get("type", "?")), str(coin)
+    u = urllib.parse.urlparse(url)
+    return "Binance", u.path, dict(urllib.parse.parse_qsl(u.query)).get("symbol", "-")
+
+
+def _retry_after(err: urllib.error.HTTPError) -> Optional[float]:
+    value = err.headers.get("Retry-After") if err.headers is not None else None
+    if value is None:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:  # the header may also be an HTTP date
+        try:
+            seconds = email.utils.parsedate_to_datetime(value).timestamp() - time.time()
+        except (TypeError, ValueError):
+            return None
+    return min(max(seconds, 0.0), RETRY_AFTER_CAP_S)
+
+
+def http_fetch(url: str, body: Optional[dict] = None, timeout: float = 20.0, attempts: int = RETRY_ATTEMPTS,
+               sleep: Callable[[float], None] = time.sleep, opener: Callable = urllib.request.urlopen) -> object:
+    """Retry 429, 5xx, connection errors and timeouts with exponential backoff (2s doubling, capped at 60s, with
+    jitter) or the server's Retry-After (capped at 120s). Any other HTTP error, 403/451 geo-blocks included,
+    fails at once. Raises FetchError once every attempt is spent."""
+    global _last_hl
     data = json.dumps(body).encode() if body is not None else None
     headers = {"Content-Type": "application/json"} if body is not None else {}
-    for attempt in range(retries):
+    venue, kind, symbol = _describe(url, body)
+    err: Exception = RuntimeError("no attempt made")
+    for attempt in range(1, attempts + 1):
+        if url == HYPERLIQUID:
+            gap = hl_pause() - (time.monotonic() - _last_hl)
+            if gap > 0:
+                sleep(gap)
+            _last_hl = time.monotonic()
         try:
             req = urllib.request.Request(url, data=data, headers=headers, method="POST" if body is not None else "GET")
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with opener(req, timeout=timeout) as r:
                 return json.loads(r.read())
-        except Exception:
-            if attempt == retries - 1:
+        except urllib.error.HTTPError as e:
+            if e.code != 429 and e.code < 500:
                 raise
-            time.sleep(1.5 * (attempt + 1))
-    raise RuntimeError("unreachable")
+            err, wait = e, _retry_after(e)
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as e:
+            err, wait = e, None
+        if attempt == attempts:
+            break
+        if wait is None:
+            wait = min(BACKOFF_CAP_S, BACKOFF_START_S * 2 ** (attempt - 1) * random.uniform(1.0, 1.25))
+        print(f"retry {venue} {kind} symbol={symbol} attempt={attempt}/{attempts} wait={wait:.1f}s: {err}",
+              file=sys.stderr, flush=True)
+        sleep(wait)
+    raise FetchError(f"{venue} {kind} for {symbol} failed after {attempts} attempts: {err}") from err
 
 
 def _q(path: str, **params) -> str:
