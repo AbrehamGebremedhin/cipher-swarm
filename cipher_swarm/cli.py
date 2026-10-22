@@ -193,9 +193,13 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if a.cmd == "snapshot":
         if a.source in ("live", "hyperliquid"):
-            from .live import export_snapshot
-            sid = export_snapshot(a.out, load_universe(a.universe), hours=a.hours, historical=a.as_of is not None,
-                                  now_ms=None if a.as_of is None else int(a.as_of * 1000), source=a.source)
+            from .live import FetchError, export_snapshot
+            try:
+                sid = export_snapshot(a.out, load_universe(a.universe), hours=a.hours, historical=a.as_of is not None,
+                                      now_ms=None if a.as_of is None else int(a.as_of * 1000), source=a.source)
+            except FetchError as e:
+                print(f"snapshot failed: {e}", file=sys.stderr)
+                return 1
         else:
             sid = build_snapshot(a.out, load_universe(a.universe), hours=a.hours, as_of=a.as_of)
         print(f"snapshot {sid} -> {a.out}")

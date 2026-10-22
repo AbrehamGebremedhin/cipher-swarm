@@ -145,6 +145,7 @@ Put them in a `.env` file in the repo root (`cp .env.example .env`); it is git-i
 | `SWARM_ROUTE`, `SWARM_META` | Forecast routing and meta-labeling switches |
 | `SWARM_DAILY_SOURCE` | Daily source: `live` (default), `hyperliquid` (no Binance), or `synthetic` (offline test) |
 | `SWARM_DAILY_DIR` | Daily output directory and scoreboard; use a separate directory per venue |
+| `SWARM_HL_PAUSE` | Minimum seconds between Hyperliquid requests in live snapshots (default `0.25`); 429/5xx and network errors are retried up to 6 times with backoff |
 
 ## Housekeeping
 
