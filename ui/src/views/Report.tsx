@@ -285,13 +285,15 @@ export function ReportOverlay({ session, onClose, select, setView }: { session: 
                   Each report's digest is recomputed from its content, then compared with the digest the final anchor committed to the ledger. A match means the report you
                   are reading is the one that was anchored.
                 </p>
-                <table className="data">
-                  <tbody>
-                    {Object.entries(data.digests).map(([k, d]) => (
-                      <DigestRow key={k} name={k} d={d} />
-                    ))}
-                  </tbody>
-                </table>
+                <div className="table-wrap">
+                  <table className="data">
+                    <tbody>
+                      {Object.entries(data.digests).map(([k, d]) => (
+                        <DigestRow key={k} name={k} d={d} />
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </section>
               {data.brief && <BriefSection brief={data.brief} refuted={data.refuted as Obj} session={session} select={select} onClose={onClose} />}
               {data.alloc && <AllocSection alloc={data.alloc} />}

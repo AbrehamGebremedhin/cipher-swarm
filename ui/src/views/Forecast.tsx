@@ -1,11 +1,13 @@
 import { motion } from "framer-motion";
 import { useEffect, useMemo, useState } from "react";
 import type { ViewProps } from "../components/RunView";
+import { Sheet } from "../components/Sheet";
 import { Key, Legend, ViewToolbar } from "../components/ViewToolbar";
 import { reducedMotion } from "../engine/colors";
 import { aggregate, logit, seqColor } from "../engine/forecast";
 import { fmtDate, fmtP } from "../engine/format";
 import type { Calibration, Forecast, Forecasts } from "../engine/types";
+import { useMobile } from "../hooks";
 
 const QLABEL: Record<string, string> = {
   fund_hi: "Funding above break-even (72h)",
@@ -172,6 +174,7 @@ function Detail({ f, extremize, track, onTask }: { f: Forecast; extremize: numbe
 export function ForecastView(props: ViewProps) {
   const { session, index, selected, select } = props;
   const m = session.model;
+  const mobile = useMobile();
   const { data, error } = useForecasts(props);
   const [track, setTrack] = useState<Calibration | null>(null);
   useEffect(() => {
@@ -212,6 +215,20 @@ export function ForecastView(props: ViewProps) {
   const firstVisible = data?.forecasts.find((f) => visibleQ(f.qid))?.qid ?? null;
   const current = selQ && visibleQ(selQ) ? byQid.get(selQ) : firstVisible ? byQid.get(firstVisible) : null;
   const shown = [...taskOf.keys()].filter(visibleQ).length;
+  // on a phone the detail opens as a bottom sheet only for a cell the user tapped
+  const picked = selQ && visibleQ(selQ) ? byQid.get(selQ) : null;
+  const detail = (f: Forecast) => (
+    <Detail
+      key={f.qid}
+      f={f}
+      extremize={data?.extremize ?? 1}
+      track={track}
+      onTask={() => {
+        const ti = taskOf.get(f.qid);
+        if (ti !== undefined) select({ type: "task", ti });
+      }}
+    />
+  );
 
   return (
     <div className="forecast">
@@ -233,7 +250,9 @@ export function ForecastView(props: ViewProps) {
           <table className="fc-grid" aria-label="Forecast probability by symbol and question">
             <thead>
               <tr>
-                <th scope="col" />
+                <th scope="col" className="fc-corner">
+                  <span className="sr-only">Symbol</span>
+                </th>
                 {qtypes.map((q) => (
                   <th key={q} scope="col" title={QLABEL[q]}>
                     {QSHORT[q] ?? q}
@@ -280,27 +299,36 @@ export function ForecastView(props: ViewProps) {
             </tbody>
           </table>
         </div>
-        <div className="fc-side">
-          {error && <p className="error small">{error}</p>}
-          {current ? (
-            <Detail
-              key={current.qid}
-              f={current}
-              extremize={data?.extremize ?? 1}
-              track={track}
-              onTask={() => {
-                const ti = taskOf.get(current.qid);
-                if (ti !== undefined) select({ type: "task", ti });
-              }}
-            />
-          ) : (
-            <div className="note-card">
-              <div className="kicker">No forecast yet</div>
-              <p className="small dim">Forecasts appear here as the forecasters finish. Each is a probability for a yes/no question, scored later against what happened. Pick a filled cell to see how its number was made.</p>
-            </div>
-          )}
-        </div>
+        {mobile ? (
+          <>
+            {error && <p className="error small">{error}</p>}
+            {!shown && (
+              <div className="note-card">
+                <div className="kicker">No forecast yet</div>
+                <p className="small dim">Forecasts appear here as the forecasters finish. Each is a probability for a yes/no question, scored later against what happened.</p>
+              </div>
+            )}
+            {shown > 0 && !picked && <p className="small dim fc-hint">Tap a cell to see how its number was made.</p>}
+          </>
+        ) : (
+          <div className="fc-side">
+            {error && <p className="error small">{error}</p>}
+            {current ? (
+              detail(current)
+            ) : (
+              <div className="note-card">
+                <div className="kicker">No forecast yet</div>
+                <p className="small dim">Forecasts appear here as the forecasters finish. Each is a probability for a yes/no question, scored later against what happened. Pick a filled cell to see how its number was made.</p>
+              </div>
+            )}
+          </div>
+        )}
       </div>
+      {mobile && picked && (
+        <Sheet label="Forecast detail" onClose={() => select(null)} className="fc-sheet">
+          {detail(picked)}
+        </Sheet>
+      )}
     </div>
   );
 }

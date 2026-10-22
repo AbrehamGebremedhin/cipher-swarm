@@ -336,6 +336,264 @@ await page.close();
   await p.close();
 }
 
+// ---------------------------------------------------------------- Phones: every view at 360, 390 and 430px
+// No horizontal page overflow and nothing cut off at the right edge, body text >= 14px, a bottom tab bar with
+// 44px targets, nothing drawn over the forecast heatmap, the detail in a bottom sheet, and a 2D Swarm summary
+// that loads three.js only on request. Screenshots of every view at 390px go to ui/screenshots/.
+{
+  const SHOTS = join(here, "..", "screenshots");
+  mkdirSync(SHOTS, { recursive: true });
+  const phoneShot = (p, name) => p.screenshot({ path: join(SHOTS, `390-${name}.png`) });
+  // page-level layout problems: the page itself scrolls sideways, or an element reaches past the right edge
+  // without a scrolling box of its own to scroll it back into view
+  const layout = (p) =>
+    p.evaluate(() => {
+      const over = document.documentElement.scrollWidth - window.innerWidth;
+      if (over > 0) return `page scrolls sideways by ${over}px`;
+      const scrolls = (e) => {
+        for (let a = e.parentElement; a; a = a.parentElement) {
+          const o = getComputedStyle(a).overflowX;
+          if (o === "auto" || o === "scroll") return true;
+        }
+        return false;
+      };
+      for (const e of document.querySelectorAll(".app *, .sheet-layer *")) {
+        const r = e.getBoundingClientRect();
+        if (r.width < 2 || r.height < 2 || !e.checkVisibility?.({ visibilityProperty: true })) continue;
+        const name = `<${e.tagName.toLowerCase()} class="${e.className?.baseVal ?? e.className}">`;
+        if (r.right > window.innerWidth + 1 && r.left < window.innerWidth && !scrolls(e)) return `${name} is cut off at the right edge (${Math.round(r.right)} > ${window.innerWidth})`;
+        if (r.left < -1 && r.right > 0 && !scrolls(e)) return `${name} is cut off at the left edge (${Math.round(r.left)})`;
+      }
+      return "";
+    });
+  const smallText = (p) =>
+    p.evaluate(() => {
+      const skip = ".kicker, th, .pill, .tiny, .code, .tabbar, .transport, .fc-grid, .l3d, .sr-only, .legend-panel, svg";
+      for (const e of document.querySelectorAll(".app p, .app li, .app td, .app dd, .sheet-layer p, .sheet-layer li, .sheet-layer td, .sheet-layer dd")) {
+        if (e.closest(skip) || !e.checkVisibility?.({ visibilityProperty: true })) continue;
+        if (![...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue;
+        const fs = parseFloat(getComputedStyle(e).fontSize);
+        if (fs < 14) return `"${e.textContent.trim().slice(0, 40)}" is ${fs}px`;
+      }
+      return "";
+    });
+  // every heatmap cell in view answers a tap itself (nothing on top of it), and no text outside the grid
+  // overlaps the part of the grid on screen
+  const heatmapClear = (p) =>
+    p.evaluate(() => {
+      const grid = document.querySelector(".fc-grid");
+      if (!grid) return "no heatmap";
+      // the part of the table on screen: its box, clipped by every ancestor that clips, and the viewport
+      const g = grid.getBoundingClientRect();
+      const vis = { left: Math.max(0, g.left), right: Math.min(innerWidth, g.right), top: Math.max(0, g.top), bottom: Math.min(innerHeight, g.bottom) };
+      for (let a = grid.parentElement; a; a = a.parentElement) {
+        const cs = getComputedStyle(a);
+        if (cs.overflowX === "visible" && cs.overflowY === "visible") continue;
+        const r = a.getBoundingClientRect();
+        vis.left = Math.max(vis.left, r.left);
+        vis.right = Math.min(vis.right, r.right);
+        vis.top = Math.max(vis.top, r.top);
+        vis.bottom = Math.min(vis.bottom, r.bottom);
+      }
+      let n = 0;
+      for (const c of document.querySelectorAll(".fc-grid .fc-cell")) {
+        const r = c.getBoundingClientRect();
+        const x = r.left + r.width / 2;
+        const y = r.top + r.height / 2;
+        if (x < vis.left || x > vis.right || y < vis.top || y > vis.bottom) continue;
+        n++;
+        const hit = document.elementFromPoint(x, y);
+        if (!hit || !c.contains(hit)) return `${c.getAttribute("aria-label")} is covered by <${hit?.tagName.toLowerCase()} class="${hit?.className}">`;
+      }
+      if (!n) return "no heatmap cell on screen";
+      for (const e of document.querySelectorAll("body *")) {
+        if (e.closest(".fc-grid") || e.closest(".sr-only") || !e.checkVisibility?.({ visibilityProperty: true })) continue;
+        if (![...e.childNodes].some((t) => t.nodeType === 3 && t.textContent.trim())) continue;
+        const r = e.getBoundingClientRect();
+        if (r.width && r.left < vis.right && vis.left < r.right && r.top < vis.bottom && vis.top < r.bottom) return `"${e.textContent.trim().slice(0, 40)}" overlaps the heatmap`;
+      }
+      return "";
+    });
+
+  const fails = { overflow: [], text: [], tabs: [], heat: [], sheet: [], swarm: [] };
+  for (const [w, h] of [[360, 740], [390, 844], [430, 932]]) {
+    const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+    const p = await ctx.newPage();
+    p.on("console", (m) => m.type() === "error" && errors.push(`${p.url()}: ${m.text()}`));
+    p.on("pageerror", (e) => errors.push(`${p.url()}: ${e}`));
+    const shoot = w === 390;
+
+    await p.goto(`${BASE}/#/history`);
+    await p.waitForSelector("table.runs tbody tr a");
+    if (runs.scoreboards.length) await p.waitForSelector(".verdict", { timeout: 15000 });
+    await sleep(400);
+    for (const bad of [await layout(p), await smallText(p)]) if (bad) fails.overflow.push(`${w}px history: ${bad}`);
+    if (shoot) await p.screenshot({ path: join(SHOTS, "390-history.png"), fullPage: false });
+
+    await p.goto(runUrl);
+    await p.waitForSelector(".tabbar");
+    // tab bar: five tabs, each at least 44px both ways, all on screen
+    const tabs = await p.evaluate(() => [...document.querySelectorAll(".tabbar [role=tab]")].map((e) => { const r = e.getBoundingClientRect(); return { w: r.width, h: r.height, bottom: r.bottom, id: e.id }; }));
+    const small = tabs.filter((t) => t.w < 44 || t.h < 44 || t.bottom > h + 0.5);
+    if (tabs.length !== 5 || small.length) fails.tabs.push(`${w}px: ${tabs.length} tabs; ${small.map((t) => `${t.id} ${t.w.toFixed(0)}x${t.h.toFixed(0)}`).join(", ")}`);
+
+    // compact header: run id, state, progress and the chain check, none on top of another
+    await p.evaluate(() => { const s = window.__swarm; s.clock.pause(); s.clock.scrub(s.timebase.duration); });
+    await p.waitForSelector(".runbar .chain-status.good", { timeout: 20000 });
+    const hdr = await p.evaluate(() => {
+      const parts = [...document.querySelectorAll(".runbar.compact .run-id > *, .runbar.compact .run-actions > *, .rb-progress > *, .runbar.compact > .chain-status")]
+        .filter((e) => e.checkVisibility?.())
+        .map((e) => ({ r: e.getBoundingClientRect(), t: e.textContent.trim() }));
+      for (let i = 0; i < parts.length; i++)
+        for (let j = i + 1; j < parts.length; j++) {
+          const a = parts[i].r, b = parts[j].r;
+          if (a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5) return `"${parts[i].t}" overlaps "${parts[j].t}"`;
+        }
+      const cs = document.querySelector(".runbar .chain-status")?.textContent ?? "";
+      return /^Verified [\d,]+$/.test(cs) ? "" : `chain status reads "${cs}"`;
+    });
+    if (hdr) fails.overflow.push(`${w}px header: ${hdr}`);
+
+    for (const tab of ["swarm", "dag", "lanes", "ledger", "forecast"]) {
+      await p.click(`#tab-${tab}`);
+      await sleep(500);
+      if (tab === "swarm") {
+        // 2D summary by default; three.js is not loaded until asked for
+        const s2d = await p.evaluate(() => ({ summary: !!document.querySelector(".swarm-2d .narration") && document.querySelectorAll(".sw-worker").length > 0, gl: !!document.querySelector(".swarm-gl"), scene: !!window.__swarmScene }));
+        if (!s2d.summary || s2d.gl || s2d.scene) fails.swarm.push(`${w}px: summary ${s2d.summary}, canvas ${s2d.gl}, scene loaded ${s2d.scene}`);
+      }
+      await p.evaluate(() => { const s = window.__swarm; s.clock.pause(); s.clock.scrub(s.timebase.duration); });
+      await sleep(500);
+      for (const bad of [await layout(p), await smallText(p)]) if (bad) fails.overflow.push(`${w}px ${tab}: ${bad}`);
+      // the view's legend fits on screen too
+      if (await p.locator(".tabrow .legend-pop > button").count()) {
+        await p.click(".tabrow .legend-pop > button");
+        await sleep(200);
+        const bad = await layout(p);
+        if (bad) fails.overflow.push(`${w}px ${tab} legend: ${bad}`);
+        await p.click(".tabrow .legend-pop > button");
+      }
+      if (tab === "forecast" && done.forecast) {
+        const bad = await heatmapClear(p);
+        if (bad) fails.heat.push(`${w}px top: ${bad}`);
+        // the last rows are not hidden under the transport or the tab bar
+        await p.evaluate(() => { const b = document.querySelector(".fc-body"); b.scrollTop = b.scrollHeight; });
+        await sleep(200);
+        const lastRow = await p.evaluate(() => {
+          const row = [...document.querySelectorAll(".fc-grid tbody tr")].pop();
+          const c = row?.querySelector(".fc-cell");
+          if (!c) return "no last row";
+          const r = c.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return hit && c.contains(hit) ? "" : `last row's cell is covered by <${hit?.tagName.toLowerCase()} class="${hit?.className}">`;
+        });
+        if (lastRow) fails.heat.push(`${w}px bottom: ${lastRow}`);
+        const bad2 = await heatmapClear(p);
+        if (bad2) fails.heat.push(`${w}px scrolled: ${bad2}`);
+        await p.evaluate(() => { document.querySelector(".fc-body").scrollTop = 0; });
+      }
+      if (shoot) await phoneShot(p, { swarm: "swarm-2d", dag: "dag", lanes: "workers", ledger: "ledger", forecast: "forecasts" }[tab]);
+    }
+
+    // forecast detail: a bottom sheet with a handle and a close button, the ensemble and pool fit its width
+    if (done.forecast) {
+      await p.click("#tab-forecast");
+      await p.locator("button.fc-cell").nth(5).tap();
+      await p.waitForSelector(".sheet .fc-detail");
+      await sleep(900);
+      const sh = await p.evaluate(() => {
+        const sheet = document.querySelector(".sheet");
+        const body = sheet.querySelector(".sheet-body");
+        const wide = [...sheet.querySelectorAll(".members table, .logodds, .lo-row")].find((e) => e.getBoundingClientRect().right > innerWidth + 0.5 || e.getBoundingClientRect().left < -0.5);
+        return {
+          dialog: sheet.getAttribute("role") === "dialog",
+          handle: !!sheet.querySelector(".sheet-handle"),
+          close: !!sheet.querySelector(".sheet-close"),
+          inGrid: !!document.querySelector(".fc-body .fc-detail"),
+          scrolls: getComputedStyle(body).overflowY === "auto",
+          sideways: body.scrollWidth - body.clientWidth,
+          wide: wide ? wide.className : "",
+          equals: (sheet.querySelector(".pill.good:last-of-type")?.textContent ?? "").includes("equals"),
+        };
+      });
+      const bad = await layout(p);
+      if (!sh.dialog || !sh.handle || !sh.close || sh.inGrid || !sh.scrolls || sh.sideways > 0 || sh.wide || !sh.equals || bad)
+        fails.sheet.push(`${w}px: ${JSON.stringify(sh)} ${bad}`);
+      if (shoot) await phoneShot(p, "forecast-sheet");
+      // drag the handle down to dismiss
+      const g = await p.locator(".sheet-grip").boundingBox();
+      await p.mouse.move(g.x + 40, g.y + g.height / 2);
+      await p.mouse.down();
+      await p.mouse.move(g.x + 40, g.y + 80, { steps: 4 });
+      await p.mouse.move(g.x + 40, g.y + 200, { steps: 4 });
+      await p.mouse.up();
+      await sleep(300);
+      if (await p.locator(".sheet").count()) fails.sheet.push(`${w}px: dragging the handle down did not close the sheet`);
+      // the close button closes it too
+      await p.locator("button.fc-cell").nth(2).tap();
+      await p.waitForSelector(".sheet .fc-detail");
+      await p.click(".sheet-close");
+      await sleep(300);
+      if (await p.locator(".sheet").count()) fails.sheet.push(`${w}px: the close button did not close the sheet`);
+    }
+
+    // a worker's details open as a sheet too
+    await p.click("#tab-swarm");
+    await p.locator(".sw-worker").first().tap();
+    await p.waitForSelector(".sheet .tiles");
+    await sleep(300);
+    for (const bad of [await layout(p), await smallText(p)]) if (bad) fails.overflow.push(`${w}px worker sheet: ${bad}`);
+    if (shoot) await phoneShot(p, "worker-sheet");
+    await p.click(".sheet-close");
+
+    // final report
+    await p.click(".run-actions button.btn");
+    await p.waitForSelector(".report .rp-section");
+    await sleep(500);
+    for (const bad of [await layout(p), await smallText(p)]) if (bad) fails.overflow.push(`${w}px report: ${bad}`);
+    if (shoot) await phoneShot(p, "report");
+    await p.keyboard.press("Escape");
+
+    // the 3D stage on request, with labels that never overlap
+    if (shoot) {
+      await p.click("#tab-swarm");
+      await p.click(".tabrow button:has-text('Open 3D')");
+      await p.waitForFunction(() => window.__swarmScene && document.querySelector(".swarm-gl"), null, { timeout: 30000 });
+      let worst = "";
+      for (const [kind, nth, frac] of [["verify", 30, 0.3], ["refute", 3, 0.65], ["anchor", 0, 0.92], ["claim", 200, 0.5]]) {
+        await p.evaluate(([kind, nth, frac]) => {
+          const s = window.__swarm;
+          const d = s.director;
+          const idx = d.kind.map((k, i) => (k === kind ? i : -1)).filter((i) => i >= 0);
+          const i = idx[Math.min(nth, idx.length - 1)];
+          if (i === undefined) return;
+          s.clock.pause();
+          s.clock.scrub(d.start[i] + d.dur[i] * frac);
+        }, [kind, nth, frac]);
+        await sleep(700);
+        const clash = await p.evaluate(() => {
+          const ls = [...document.querySelectorAll(".swarm-labels > .l3d")].filter((e) => e.style.display !== "none" && getComputedStyle(e).visibility !== "hidden" && Number(e.style.opacity || 1) >= 0.05).map((e) => ({ r: e.getBoundingClientRect(), t: e.textContent }));
+          for (let i = 0; i < ls.length; i++)
+            for (let j = i + 1; j < ls.length; j++) {
+              const a = ls[i].r, b = ls[j].r;
+              if (a.width && b.width && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom) return `"${ls[i].t}" overlaps "${ls[j].t}"`;
+            }
+          return ls.length ? "" : "no labels shown";
+        });
+        if (clash && !worst) worst = `${kind}: ${clash}`;
+      }
+      if (worst) fails.swarm.push(`390px 3D: ${worst}`);
+      await phoneShot(p, "swarm-3d");
+    }
+    await ctx.close();
+  }
+  check("phones: no horizontal page overflow, nothing cut off or overlapping in the header, body text >= 14px (360/390/430, every view)", !fails.overflow.length, fails.overflow.slice(0, 3).join(" | "));
+  check("phones: bottom tab bar has five tabs with 44px targets, on screen", !fails.tabs.length, fails.tabs.join(" | "));
+  check("phones: nothing overlaps the forecast heatmap; the last rows are reachable", !fails.heat.length, fails.heat.slice(0, 3).join(" | "));
+  check("phones: forecast detail is a bottom sheet that fits, drags and closes", !fails.sheet.length, fails.sheet.slice(0, 2).join(" | "));
+  check("phones: Swarm opens as a 2D summary; 3D loads on request with no overlapping labels", !fails.swarm.length, fails.swarm.join(" | "));
+}
+
 // ---------------------------------------------------------------- Live
 if (LIVE) {
   const r = spawnSync(process.platform === "win32" ? "python" : "python3", [join(here, "..", "setup.py"), "--demo-live", "--demo-latency", "0.12"], { encoding: "utf8" });
