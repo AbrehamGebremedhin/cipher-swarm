@@ -2093,3 +2093,521 @@ dl.facts .contents {
   justify-content: space-between;
   align-items: center;
 }
+
+/* ---------------------------------------------------------------- chain check states */
+.chain-status.warn {
+  color: var(--warning);
+}
+.chain-status .spin {
+  transform-origin: 8px 8px;
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ---------------------------------------------------------------- bottom sheet (phones) */
+.sheet-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+.sheet-scrim {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  animation: fade-in var(--t-med) var(--ease);
+}
+.sheet {
+  position: relative;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  max-height: 88vh;
+  max-height: 88dvh;
+  background: var(--surface-2);
+  border-top: 1px solid var(--border-strong);
+  border-radius: 16px 16px 0 0;
+  box-shadow: 0 -16px 40px rgba(0, 0, 0, 0.5);
+  padding-bottom: env(safe-area-inset-bottom);
+  animation: sheet-in var(--t-med) var(--ease);
+  transition: transform var(--t-fast) var(--ease);
+}
+.sheet.dragging {
+  transition: none;
+}
+.sheet:focus {
+  outline: none;
+}
+@keyframes sheet-in {
+  from {
+    transform: translateY(30%);
+    opacity: 0;
+  }
+}
+.sheet-grip {
+  position: relative;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  touch-action: none;
+  cursor: grab;
+}
+.sheet-handle {
+  width: 40px;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--border-strong);
+}
+.sheet-close.btn.icon {
+  position: absolute;
+  top: 0;
+  right: 4px;
+  width: 44px;
+  height: 44px;
+}
+.sheet-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+  min-width: 0;
+  padding: 0 16px 24px;
+}
+.fc-sheet .fc-detail {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.drawer-sheet .sheet-body {
+  padding: 0 0 24px;
+}
+.drawer-sheet .dr-head {
+  padding: 0 16px 12px;
+}
+.drawer-sheet .dr-body {
+  padding: 12px 16px 16px;
+}
+
+/* ---------------------------------------------------------------- phones (<= 700px, MOBILE_QUERY in hooks.ts)
+   Placed last so it overrides the 860px tablet patches above. The run view becomes four rows: a compact
+   header, the view, the transport, and a bottom tab bar. Bars are grid rows, never overlays, so they
+   cannot cover content; each view scrolls inside its own box with room at the bottom. */
+@media (max-width: 700px) {
+  .app {
+    height: 100vh;
+    height: 100dvh;
+  }
+  .topbar {
+    padding: 0 max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
+  }
+  .topbar nav a {
+    height: 36px;
+    font-size: 14px;
+  }
+  .run {
+    grid-template-rows: auto minmax(0, 1fr) auto auto;
+  }
+
+  /* header: run id and state, then a compact progress meter and the chain check */
+  .runbar.compact {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    gap: 4px 12px;
+    height: auto;
+    padding: 6px 12px 8px;
+  }
+  .runbar.compact .run-id {
+    grid-column: 1;
+    grid-row: 1;
+    max-width: none;
+  }
+  .runbar.compact .run-actions {
+    grid-column: 2;
+    grid-row: 1;
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+  .runbar.compact .run-actions .btn {
+    height: 36px;
+  }
+  .rb-progress {
+    grid-column: 1;
+    grid-row: 2;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    white-space: nowrap;
+  }
+  .rb-progress .meter {
+    flex: 1 1 60px;
+    max-width: 140px;
+    min-width: 32px;
+  }
+  .rb-progress .small {
+    font-size: 13px;
+  }
+  .rb-failed {
+    color: #ff8585;
+  }
+  @media (max-width: 379px) {
+    .rb-failed {
+      display: none; /* still in the progress tooltip; the header keeps the chain check readable */
+    }
+  }
+  .runbar.compact .chain-status {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: end;
+    font-size: 13px;
+  }
+
+  /* the view's own controls; the view tabs moved to the bottom bar */
+  .tabrow {
+    flex-wrap: nowrap;
+    gap: 8px;
+    min-height: 48px;
+    padding: 0 12px;
+  }
+  .tab-tools,
+  .tab-tools:empty {
+    display: flex;
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 6px 0;
+  }
+  .tabrow .btn,
+  .tabrow .seg button {
+    height: 36px;
+  }
+  .tabrow .btn.icon {
+    width: 36px;
+  }
+  .feed-toggle {
+    margin: 0;
+  }
+  /* the legend opens under the tab row across the screen, not off its left edge */
+  .legend-panel {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    top: auto;
+    width: auto;
+    margin-top: 6px;
+  }
+
+  /* bottom tab bar */
+  .tabbar {
+    border-top: 1px solid var(--border);
+    background: var(--surface-1);
+    padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  .tabbar [role="tablist"] {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  .tabbar button {
+    min-height: 56px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    padding: 6px 2px;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .tabbar button span {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tabbar button[aria-selected="true"] {
+    color: var(--text-1);
+  }
+  .tabbar button[aria-selected="true"] svg {
+    color: var(--accent);
+  }
+
+  /* transport: controls in reach of the thumb, the scrubber full width under them */
+  .transport {
+    gap: 2px 8px;
+    padding: 4px 12px 2px;
+  }
+  .btn.play {
+    width: 44px;
+    height: 44px;
+  }
+  .transport .seg button,
+  .transport select.select {
+    height: 36px;
+  }
+  .scrubber {
+    height: 36px;
+  }
+  .scrub-tip {
+    display: none;
+  }
+
+  /* the event feed takes the lower part of the view when it is on */
+  .run-body {
+    grid-template-rows: minmax(0, 1fr) 38%;
+  }
+
+  /* body text: 14px or more */
+  p,
+  p.small,
+  li,
+  dd,
+  td,
+  td.small,
+  table.data,
+  table.runs,
+  dl.facts,
+  dl.facts dd.small,
+  .tick-row,
+  .task-link,
+  .nar-row {
+    font-size: 14px;
+  }
+  .tick-row {
+    line-height: 19px;
+    padding: 7px 12px;
+  }
+  .ev-list li {
+    grid-template-columns: 54px minmax(0, 1fr) auto;
+  }
+  .ev-list li .kind {
+    display: none;
+  }
+
+  /* wide tables scroll inside their own box, never the page */
+  .dr-body table.data,
+  .result > table {
+    display: block;
+    overflow-x: auto;
+  }
+
+  /* forecasts: the heatmap scrolls sideways under a sticky symbol column; the detail is a bottom sheet */
+  .fc-body {
+    display: block;
+    overflow-y: auto;
+    padding: 12px 12px 32px;
+  }
+  .fc-grid-wrap {
+    overflow-x: auto;
+    overflow-y: visible;
+    overscroll-behavior-x: contain;
+  }
+  .fc-grid {
+    width: auto;
+    min-width: 100%;
+  }
+  .fc-grid th {
+    font-size: 12px;
+  }
+  .fc-grid th[scope="row"],
+  .fc-grid .fc-corner {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    background: var(--bg);
+    padding: 0 8px 0 2px;
+    min-width: 52px;
+  }
+  .fc-cell {
+    min-width: 64px;
+    height: 36px;
+    font-size: 14px;
+  }
+  .fc-hint {
+    margin: 12px 2px 0;
+  }
+  .fc-body .note-card {
+    margin-top: 12px;
+  }
+  .fc-q {
+    font-size: 16px;
+  }
+  .fc-detail > .row:first-child {
+    flex-wrap: nowrap;
+    align-items: flex-start;
+  }
+  .fc-final {
+    min-width: 76px;
+    padding: 6px 10px;
+  }
+  .members .data th,
+  .members .data td {
+    padding: 6px 4px;
+  }
+  .members .data th {
+    white-space: normal;
+    line-height: 1.2;
+  }
+  .members .data th[scope="row"] {
+    max-width: 92px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .lo-axis {
+    left: 84px;
+    right: 58px;
+  }
+  .lo-row {
+    grid-template-columns: 76px minmax(0, 1fr) 50px;
+    gap: 8px;
+  }
+
+  /* swarm: the 2D summary */
+  .swarm-2d {
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .sw-summary {
+    overflow-y: auto;
+    min-height: 0;
+    padding: 12px 12px 32px;
+    display: grid;
+    gap: 16px;
+    align-content: start;
+  }
+  .narration.inline {
+    position: static;
+    width: auto;
+    background: var(--surface-1);
+    backdrop-filter: none;
+    padding: 10px 8px 8px 12px;
+  }
+  .narration.inline li:nth-child(n + 4) {
+    display: list-item;
+  }
+  .narration.inline .nar-row {
+    min-height: 36px;
+    font-size: 14px;
+  }
+  .narration.inline .nar-text {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+  .sw-workers {
+    display: grid;
+    gap: 6px;
+  }
+  .sw-workers ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 2px;
+  }
+  .sw-worker {
+    display: grid;
+    grid-template-columns: 84px minmax(0, 1fr) auto;
+    gap: 10px;
+    align-items: center;
+    width: 100%;
+    min-height: 44px;
+    padding: 6px 10px;
+    border: 0;
+    border-radius: var(--r-2);
+    background: var(--surface-1);
+    text-align: left;
+    font-size: 14px;
+    cursor: pointer;
+  }
+  .sw-name {
+    font-size: 13px;
+    color: var(--text-1);
+  }
+  .sw-doing {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .sw-done {
+    font-size: 13px;
+  }
+  .sw-note {
+    margin: 0;
+  }
+  /* swarm: the 3D stage on a small screen keeps only labels that do not collide (scene.ts declutter) */
+  .swarm-stage.compact .st-task,
+  .swarm-stage.compact .l3d.chain-head {
+    display: none;
+  }
+  .swarm-stage.compact .narration {
+    background: rgba(13, 13, 13, 0.82);
+  }
+
+  /* the other views */
+  .ledger-body,
+  .stage-table {
+    padding-bottom: 32px;
+  }
+  .stage-table {
+    inset: 8px 0 0 8px;
+  }
+  .history {
+    padding: 20px 12px 48px;
+  }
+  .overlay {
+    padding: 0;
+  }
+  .report {
+    border-radius: 0;
+    border: 0;
+  }
+  .rp-top {
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    gap: 8px 12px;
+  }
+  .rp-top > div {
+    flex: 1 1 calc(100% - 60px);
+    min-width: 0;
+  }
+  .rp-top > .btn.icon {
+    order: 2;
+    width: 44px;
+    height: 44px;
+  }
+  .rp-top .anchor-link {
+    order: 3;
+    white-space: normal;
+    height: auto;
+    min-height: 24px;
+  }
+  .ll-head {
+    flex-wrap: wrap;
+    gap: 0 6px;
+  }
+  .ll-head > * {
+    white-space: nowrap;
+  }
+  .rp-body {
+    padding: 16px 12px 40px;
+  }
+  .alloc-cards,
+  .run-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .wbar {
+    grid-template-columns: 54px minmax(0, 1fr) 46px 46px;
+  }
+}

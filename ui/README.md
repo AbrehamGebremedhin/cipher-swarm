@@ -54,6 +54,12 @@ Click any task, worker, lane bar, feed row or block for details: the result, eve
 
 Keys: `space` play/pause, `1`–`5` views, `L` live, `Esc` close, arrows on the scrubber.
 
+## On a phone
+
+At 700px and narrower the run view is laid out for a phone. The five views sit in a bottom tab bar, the header shrinks to the run id, its state and a progress bar, and details open as bottom sheets: you can drag them down, close them, or scroll them. Forecasts is a table that scrolls sideways with the symbol column pinned. Swarm opens as a 2D summary (the narration and what each worker is doing), and **Open 3D** loads three.js only when you ask. In 3D on a small screen, labels that would overlap are hidden, most important first. Wider screens look the same as before.
+
+To open the UI from a phone, serve it on your network (`python ui/serve.py --host 0.0.0.0`) and browse to `http://<your-ip>:8765`. Browsers only provide WebCrypto on https or localhost, so on plain http over the network the chain check uses a built-in JavaScript SHA-256 that produces the same hashes. The header shows `Verifying n/N` while it runs and `Verified N/N` when it finishes. If the check cannot run at all, the header says `Not verified` and gives the reason.
+
 ## Your real runs
 
 ```bash
@@ -77,6 +83,7 @@ python ui/setup.py --dev                              # API server + Vite with h
 python -I -m unittest discover -s ui/test             # server tests (stdlib)
 cd ui && npm test                                     # engine tests, incl. hash parity with cipher_swarm
 node ui/scripts/e2e.mjs --live                        # browser checks + screenshots (needs ui/serve.py running)
+                                                      # includes phone checks at 360/390/430px; 390px shots go to ui/screenshots/
 ```
 
 `ui/test/make_fixture.py` rebuilds the engine's test fixture with the real `Store`, so the TypeScript hashing is tested against Python's own output. No code under `cipher_swarm/` is used except through its public functions.

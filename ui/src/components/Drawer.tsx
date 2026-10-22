@@ -6,6 +6,7 @@ import type { TaskDetail } from "../engine/types";
 import { useLoad } from "../hooks";
 import type { Select } from "../selection";
 import { ResultView } from "./ResultView";
+import { Sheet } from "./Sheet";
 import type { ViewId, ViewProps } from "./RunView";
 import { eventSummary, kindClass } from "./Ticker";
 
@@ -365,23 +366,33 @@ function EventPanel({ props, i }: { props: ViewProps; i: number }) {
   );
 }
 
-export function Drawer(props: ViewProps & { onClose: () => void }) {
-  const { selected, onClose } = props;
+export function Drawer(props: ViewProps & { onClose: () => void; sheet?: boolean }) {
+  const { selected, onClose, sheet } = props;
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     ref.current?.focus();
   }, [selected?.type]);
   if (!selected) return null;
+  const body = (
+    <>
+      {selected.type === "task" && <TaskPanel key={selected.ti} props={props} ti={selected.ti} />}
+      {selected.type === "worker" && <WorkerPanel props={props} w={selected.w} />}
+      {selected.type === "event" && <EventPanel props={props} i={selected.i} />}
+    </>
+  );
+  // phones: the same panels in a bottom sheet over the view, instead of a column beside it
+  if (sheet)
+    return (
+      <Sheet label="Details" onClose={onClose} className="drawer-sheet">
+        {body}
+      </Sheet>
+    );
   return (
     <aside className="drawer" aria-label="Details" ref={ref} tabIndex={-1}>
       <button className="btn icon ghost dr-close" onClick={onClose} aria-label="Close details (Esc)">
         ✕
       </button>
-      <div className="dr-scroll">
-        {selected.type === "task" && <TaskPanel key={selected.ti} props={props} ti={selected.ti} />}
-        {selected.type === "worker" && <WorkerPanel props={props} w={selected.w} />}
-        {selected.type === "event" && <EventPanel props={props} i={selected.i} />}
-      </div>
+      <div className="dr-scroll">{body}</div>
     </aside>
   );
 }

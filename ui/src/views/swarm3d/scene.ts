@@ -31,7 +31,16 @@ export interface SceneHost {
   session: RunSession;
   select: (s: Selection | null) => void;
   onHover?: (text: string | null) => void;
+  /** Small screens: labels that would collide are hidden, most important first (see declutter). */
+  compact?: boolean;
 }
+
+// which floating label wins when two would overlap on a small screen (lower wins)
+const LABEL_RANK: [string, number][] = [["big", 0], ["bad", 1], ["ok", 1], ["value", 2], ["station", 3], ["beacon", 4], ["warn", 5], ["chain-head", 9]];
+const rankOf = (el: HTMLElement) => {
+  for (const [c, r] of LABEL_RANK) if (el.classList.contains(c)) return r;
+  return 6;
+};
 
 const V = (p: Vec3) => new THREE.Vector3(p.x, p.y, p.z);
 const sym = (s?: string) => (s ?? "").replace(/USDT$/, "");
@@ -706,7 +715,28 @@ export class SceneManager {
     this.adaptResolution(now);
     this.renderer.render(this.scene, this.camera);
     this.labels2d.render(this.scene, this.camera);
+    if (this.host.compact) this.declutter();
   };
+
+  /** Hide every label that would overlap a more important one, so a phone never shows text on text. */
+  private declutter() {
+    const shown: { el: HTMLElement; rank: number }[] = [];
+    for (const el of this.labels2d.domElement.children as HTMLCollectionOf<HTMLElement>) {
+      el.style.visibility = "";
+      if (el.style.display === "none" || Number(el.style.opacity || 1) < 0.05) continue;
+      shown.push({ el, rank: rankOf(el) });
+    }
+    shown.sort((a, b) => a.rank - b.rank);
+    const kept: DOMRect[] = [];
+    const pad = 2;
+    for (const { el } of shown) {
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height) continue;
+      const hit = kept.some((k) => r.left < k.right + pad && k.left < r.right + pad && r.top < k.bottom + pad && k.top < r.bottom + pad);
+      if (hit) el.style.visibility = "hidden";
+      else kept.push(r);
+    }
+  }
 
   /** Fill rate is the cost that varies by machine: drop the pixel ratio while frames are slow (down to 0.6),
    * raise it back toward the screen's own when there is headroom. Checked every two seconds. */

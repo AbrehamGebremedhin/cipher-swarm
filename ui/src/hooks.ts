@@ -86,3 +86,23 @@ export function prepCanvas(c: HTMLCanvasElement | null, w: number, h: number): C
   ctx.clearRect(0, 0, w, h);
   return ctx;
 }
+
+/** Phone layout: bottom tab bar, bottom sheets, 2D Swarm summary. Keep in step with the 700px block in ui.css. */
+export const MOBILE_QUERY = "(max-width: 700px)";
+
+/** Whether a media query matches, kept current as the window resizes or rotates. */
+export function useMedia(query: string): boolean {
+  const get = () => typeof window !== "undefined" && !!window.matchMedia?.(query).matches;
+  const [on, setOn] = useState(get);
+  useEffect(() => {
+    const mq = window.matchMedia?.(query);
+    if (!mq) return;
+    const sync = () => setOn(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, [query]);
+  return on;
+}
+
+export const useMobile = () => useMedia(MOBILE_QUERY);

@@ -7,7 +7,8 @@ import type { Outcome, Segment } from "../engine/indexes";
 import { prepCanvas, useSize } from "../hooks";
 import { Key, Legend, ViewToolbar } from "../components/ViewToolbar";
 
-const GUTTER = 168;
+const WIDE_GUTTER = 168;
+const NARROW_GUTTER = 112;
 const AXIS = 26;
 const OUTCOME_LABEL: Record<Outcome, string> = {
   open: "running",
@@ -36,6 +37,8 @@ export function Lanes({ session, index, selected, select }: ViewProps) {
     return ids.sort((a, b) => Number(m.workers[a].startsWith("anchor")) - Number(m.workers[b].startsWith("anchor")) || num(a) - num(b));
   }, [m, nW]);
 
+  // phones: a narrower label column leaves the bars room; desktop keeps the full one
+  const GUTTER = size.w > 0 && size.w < 520 ? NARROW_GUTTER : WIDE_GUTTER;
   const plotW = Math.max(10, size.w - GUTTER - 36);
   const laneH = Math.max(30, Math.min(76, (size.h - AXIS - 12) / Math.max(1, order.length)));
   const recentSpan = Math.max(1, Math.min(90, m.duration * 0.12));

@@ -1,11 +1,11 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Clock } from "./clock";
 import { RunModel } from "./indexes";
 import type { Delta, EventCols, Snapshot } from "./types";
-import { checkChain, merkleLevels, merkleProof, merkleRoot, pyStr, rootFromProof } from "./verify";
+import { checkChain, hashEngine, LiveVerifier, merkleLevels, merkleProof, merkleRoot, pyStr, rootFromProof, sha256Hex, sha256Js } from "./verify";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture: Snapshot = JSON.parse(readFileSync(join(here, "__fixtures__", "run.json"), "utf8"));
@@ -101,6 +101,55 @@ describe("hash parity with cipher_swarm", () => {
     expect(r.problems.map((p) => [p.seq, p.kind])).toEqual([[s.events.seq[5], "link"], [s.events.seq[5], "altered"]]);
   });
 
+});
+
+describe("without WebCrypto (plain http from another machine, e.g. a phone on the LAN)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+  const hexOf = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+
+  it("the JavaScript SHA-256 matches the standard vectors and WebCrypto, across block boundaries", async () => {
+    expect(hexOf(sha256Js(new Uint8Array()))).toBe("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    expect(hexOf(sha256Js(new TextEncoder().encode("abc")))).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    for (const n of [1, 55, 56, 63, 64, 65, 119, 120, 1000, 70_000]) {
+      const b = new Uint8Array(n).map((_, k) => (k * 131 + n) & 255);
+      expect(hexOf(sha256Js(b))).toBe(await sha256Hex(b));
+    }
+  });
+
+  it("verifies the fixture chain and every anchor root without crypto.subtle", async () => {
+    vi.stubGlobal("crypto", {});
+    expect(hashEngine()).toBe("js");
+    const m = new RunModel(fresh());
+    const r = await checkChain(m);
+    expect(r.problems).toEqual([]);
+    expect(r.computed).toEqual(m.h);
+    for (const a of m.anchors) {
+      const leaves = m.h.filter((_, i) => a.from_seq < m.seq[i] && m.seq[i] <= a.to_seq);
+      expect(await merkleRoot(leaves)).toBe(a.root);
+    }
+  });
+
+  it("the header's live verifier reaches the last event instead of stalling at 0", async () => {
+    vi.stubGlobal("crypto", {});
+    const m = new RunModel(fresh());
+    const v = new LiveVerifier(() => {});
+    await v.catchUp(m);
+    expect([v.verified, v.problems.length, v.error]).toEqual([m.length, 0, null]);
+  });
+
+  it("a verifier that cannot run says so instead of showing progress forever", async () => {
+    const m = new RunModel(fresh());
+    const bad = { ...m, ts: null } as unknown as RunModel; // a malformed snapshot makes hashing throw
+    const v = new LiveVerifier(() => {});
+    await v.catchUp(bad);
+    expect(v.error).not.toBeNull();
+    expect(v.verified).toBe(0);
+  });
+});
+
+describe("hash parity with cipher_swarm (exported runs)", () => {
   const dataDir = join(here, "..", "..", "public", "data", "runs");
   it.skipIf(!existsSync(dataDir))("whole exported mock runs verify end to end", async () => {
     for (const d of readdirSync(dataDir)) {

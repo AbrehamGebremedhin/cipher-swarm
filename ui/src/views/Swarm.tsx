@@ -2,8 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ViewProps } from "../components/RunView";
 import { Key, Legend, ViewToolbar } from "../components/ViewToolbar";
 import { kindClass } from "../components/Ticker";
-import { reducedMotion } from "../engine/colors";
+import { reducedMotion, workerVars } from "../engine/colors";
 import type { BeatKind } from "../engine/director";
+import { fmtNum, roleLabel, taskLabel } from "../engine/format";
+import type { RunModel } from "../engine/indexes";
+import { useMobile } from "../hooks";
 import { recentCaptions } from "./swarm3d/narrate";
 
 type Manager = import("./swarm3d/scene").SceneManager;
@@ -15,13 +18,14 @@ const KIND_TO_EVENT: Partial<Record<BeatKind, string>> = {
   submit: "task_submitted", run: "run_created", kill: "killed",
 };
 
-function Narration({ props }: { props: ViewProps }) {
+function Narration({ props, inline = false }: { props: ViewProps; inline?: boolean }) {
   const { session, index, select } = props;
   const m = session.model;
   const items = useMemo(() => recentCaptions(m, session.director, index, 5), [m, session.director, index, session.version]); // eslint-disable-line react-hooks/exhaustive-deps
   // screen readers hear the newest step, at most every few seconds, so playback does not flood them
   const [spoken, setSpoken] = useState("");
-  const [open, setOpen] = useState(() => window.innerWidth >= 860); // phones start on the newest line only
+  const [openState, setOpen] = useState(() => window.innerWidth >= 860); // phones start on the newest line only
+  const open = inline || openState; // the 2D summary always lists the recent steps
   const last = useRef(0);
   useEffect(() => {
     const now = Date.now();
@@ -31,14 +35,16 @@ function Narration({ props }: { props: ViewProps }) {
     }
   }, [items]);
   return (
-    <div className={`narration ${open ? "" : "collapsed"}`} aria-label="What the swarm is doing">
+    <div className={`narration ${open ? "" : "collapsed"} ${inline ? "inline" : ""}`} aria-label="What the swarm is doing">
       <div className="nar-head">
         <span className="kicker">What's happening</span>
-        <button className="btn icon ghost nar-toggle" onClick={() => setOpen(!open)} aria-expanded={open} aria-label={open ? "Show only the newest step" : "Show recent steps"} title={open ? "Show only the newest step" : "Show recent steps"}>
-          <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-            <path d={open ? "M3.5 8.5 7 5l3.5 3.5" : "M3.5 5.5 7 9l3.5-3.5"} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </button>
+        {!inline && (
+          <button className="btn icon ghost nar-toggle" onClick={() => setOpen(!open)} aria-expanded={open} aria-label={open ? "Show only the newest step" : "Show recent steps"} title={open ? "Show only the newest step" : "Show recent steps"}>
+            <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+              <path d={open ? "M3.5 8.5 7 5l3.5 3.5" : "M3.5 5.5 7 9l3.5-3.5"} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+        )}
       </div>
       <ol>
         {items.map((x, k) => (
@@ -58,8 +64,87 @@ function Narration({ props }: { props: ViewProps }) {
   );
 }
 
+/** The task a worker holds at event i (its open attempt), or -1. */
+function heldBy(m: RunModel, w: number, i: number): number {
+  const segs = m.workerSegments[w] ?? [];
+  let lo = 0;
+  let hi = segs.length - 1;
+  let k = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (m.segments[segs[mid]].start <= i) {
+      k = mid;
+      lo = mid + 1;
+    } else hi = mid - 1;
+  }
+  if (k < 0) return -1;
+  const sg = m.segments[segs[k]];
+  return sg.end < 0 || sg.end > i ? sg.task : -1;
+}
+
+/** Phones: what each worker is doing at the playhead, as a list instead of stations in a scene. */
+function WorkerList({ session, index, select }: ViewProps) {
+  const m = session.model;
+  const vars = workerVars(m.workers);
+  const num = (w: number) => parseInt(/(\d+)$/.exec(m.workers[w])?.[1] ?? "0", 10);
+  const order = m.workers.map((_, w) => w).sort((a, b) => Number(m.workers[a].startsWith("anchor")) - Number(m.workers[b].startsWith("anchor")) || num(a) - num(b));
+  return (
+    <section className="sw-workers" aria-label="Workers at the playhead">
+      <div className="kicker">Workers</div>
+      <ul>
+        {order.map((w) => {
+          const ti = heldBy(m, w, index);
+          const t = ti >= 0 ? m.tasks[ti] : null;
+          let done = 0;
+          for (const g of m.workerSegments[w] ?? []) {
+            const sg = m.segments[g];
+            if (sg.outcome === "done" && sg.end >= 0 && sg.end <= index) done++;
+          }
+          return (
+            <li key={w}>
+              <button className="sw-worker" onClick={() => select({ type: "worker", w })} style={{ "--c": `var(${vars[w]})` } as React.CSSProperties}>
+                <span className="wchip sw-name">{m.workers[w]}</span>
+                <span className={`sw-doing ${t ? "" : "muted"}`}>{t ? `${roleLabel(t.role)} · ${taskLabel(t)}` : "idle"}</span>
+                <span className="num muted sw-done">{fmtNum(done)} done</span>
+              </button>
+            </li>
+          );
+        })}
+        {!order.length && <li className="muted">No worker has joined yet.</li>}
+      </ul>
+    </section>
+  );
+}
+
 export function SwarmView(props: ViewProps) {
-  const { session, select, setView } = props;
+  const mobile = useMobile();
+  const [want3d, setWant3d] = useState(false);
+  // phones get the 2D summary; three.js loads only when someone asks for the 3D stage
+  if (mobile && !want3d)
+    return (
+      <div className="swarm swarm-2d">
+        <ViewToolbar>
+          <button className="btn small" onClick={() => setWant3d(true)}>
+            Open 3D
+          </button>
+        </ViewToolbar>
+        <div className="sw-summary">
+          <Narration props={props} inline />
+          <WorkerList {...props} />
+          <p className="small dim sw-note">
+            The 3D stage shows the same run as a scene: tasks fly from the pool to workers, and blocks drop onto the hash chain.{" "}
+            <button className="link-btn" onClick={() => setWant3d(true)}>
+              Open 3D
+            </button>
+          </p>
+        </div>
+      </div>
+    );
+  return <SwarmStage {...props} compact={mobile} onClose2d={mobile ? () => setWant3d(false) : undefined} />;
+}
+
+function SwarmStage(props: ViewProps & { compact: boolean; onClose2d?: () => void }) {
+  const { session, select, setView, compact, onClose2d } = props;
   const stage = useRef<HTMLDivElement>(null);
   const mgr = useRef<Manager | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "nogl" | "error">("loading");
@@ -79,7 +164,7 @@ export function SwarmView(props: ViewProps) {
           return;
         }
         try {
-          mgr.current = new SceneManager(stage.current, { session, select: (s) => selectRef.current(s), onHover: setHover });
+          mgr.current = new SceneManager(stage.current, { session, select: (s) => selectRef.current(s), onHover: setHover, compact });
           (window as unknown as { __swarmScene?: Manager }).__swarmScene = mgr.current;
           setState("ready");
         } catch (e) {
@@ -98,25 +183,32 @@ export function SwarmView(props: ViewProps) {
       mgr.current?.dispose();
       mgr.current = null;
     };
-  }, [session]);
+  }, [session, compact]);
 
   return (
     <div className="swarm">
       <ViewToolbar>
+        {onClose2d && (
+          <button className="btn small" onClick={onClose2d} title="Back to the summary">
+            2D summary
+          </button>
+        )}
         <button className="btn small ghost" onClick={() => mgr.current?.resetView()} disabled={state !== "ready"} title="Back to the starting camera">
-          Reset view
+          {compact ? "Reset" : "Reset view"}
         </button>
-        <button
-          className={`btn small ghost toggle ${orbit ? "on" : ""}`}
-          aria-pressed={orbit}
-          onClick={() => {
-            mgr.current?.setAutoRotate(!orbit);
-            setOrbit(!orbit);
-          }}
-          disabled={state !== "ready" || reducedMotion()}
-        >
-          Auto-orbit
-        </button>
+        {!compact && (
+          <button
+            className={`btn small ghost toggle ${orbit ? "on" : ""}`}
+            aria-pressed={orbit}
+            onClick={() => {
+              mgr.current?.setAutoRotate(!orbit);
+              setOrbit(!orbit);
+            }}
+            disabled={state !== "ready" || reducedMotion()}
+          >
+            Auto-orbit
+          </button>
+        )}
         <Legend label="Swarm legend">
           <div className="kicker">The stage</div>
           <Key glyph={<i className="g g-pending" />}>task waiting in the pool</Key>
@@ -128,7 +220,7 @@ export function SwarmView(props: ViewProps) {
           <p className="small dim">Drag to orbit, scroll to zoom, right-drag to pan. Click a cube, station or block for its details.</p>
         </Legend>
       </ViewToolbar>
-      <div className="swarm-stage" ref={stage}>
+      <div className={`swarm-stage ${compact ? "compact" : ""}`} ref={stage}>
         {state === "loading" && <div className="empty"><p className="muted">Loading the 3D stage…</p></div>}
         {(state === "nogl" || state === "error") && (
           <div className="empty">
