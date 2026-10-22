@@ -284,6 +284,32 @@ class TestStream(Base):
         self.assertEqual(get("/api/task?db=live/swarm.db&run=r1&id=99999")[0], 404)
         self.assertEqual(get("/api/nope?db=live/swarm.db&run=r1")[0], 404)
 
+    def test_missing_asset_is_404_not_index_html(self):
+        """A tab opened before dist was rebuilt asks for old asset hashes: those must 404, not come back as HTML."""
+        from unittest import mock
+
+        def get(path):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            conn.request("GET", path)
+            r = conn.getresponse()
+            body = r.read()
+            conn.close()
+            return r.status, r.getheader("Content-Type"), body
+
+        with tempfile.TemporaryDirectory() as d:
+            dist = Path(d)
+            (dist / "assets").mkdir()
+            (dist / "index.html").write_text("<!doctype html><title>ui</title>", encoding="utf-8")
+            (dist / "assets" / "scene-NEW.js").write_text("export {};", encoding="utf-8")
+            with mock.patch.object(serve, "DIST", dist):
+                self.assertEqual(get("/assets/scene-NEW.js")[:2], (200, "text/javascript"))
+                code, ctype, body = get("/assets/scene-OLD.js")
+                self.assertEqual((code, ctype), (404, "text/plain"))
+                self.assertIn(b"reload", body)
+                self.assertEqual(get("/")[:2], (200, "text/html"))
+                self.assertEqual(get("/history")[:2], (200, "text/html"))  # extensionless: SPA fallback
+                self.assertEqual(get("/../../etc/passwd")[:2], (200, "text/html"))  # traversal still refused
+
 
 class TestMockRun(unittest.TestCase):
     """One real swarm run (mock model, local ledger) through every endpoint, plus the static export."""
