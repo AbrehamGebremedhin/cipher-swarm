@@ -1,0 +1,684 @@
+{
+  "authority": "research_only",
+  "scores": "/tmp/claude-0/-home-user-cipher-swarm/7549dcd1-1fec-59f7-bcf3-2419d8b4c3bb/scratchpad/real/wf.db",
+  "data": "REAL Hyperliquid hourly history: snapshot 7b17a67d3c5f (as_of 2026-10-23 20:00 UTC, 4900 bars, 24 coins); walk-forward with daily cut-offs (step 24 h, start day 60; 138 cut-offs, 2026-06-01 to 2026-10-17), no simulated AI forecasters, ensemble = quant + causal base rate (the daily test's route none); in-sample as a design check, not a forward result",
+  "method": [
+    "Paired Brier difference: its spread, and the smallest effect a test of a given length could detect.",
+    "Input: a scoreboard (scores.db or a walk-forward scoreboard) with resolved forecasts. For every resolved forecast the\npaired difference is d = Brier(forecaster) - Brier(causal base rate), forecaster being the ensemble `p_final` (what the\ndaily test scores) or the quant baseline `p_quant`; d < 0 means the forecaster beat the base rate. The causal base rate\nis the `base_rate` member recorded with the forecast (the Laplace rate of outcomes already known at t0); it is also\nrecomputed from the resolved rows as a cross-check.",
+    "Minimum detectable difference (80% power, 5% two-sided): MDE = 2.8 * SD / sqrt(n_eff), with SD the standard deviation of\nthe paired difference and n_eff the effective number of independent observations. n_eff here:"
+  ],
+  "by_qtype": {
+    "fund_hi": {
+      "resolved_forecasts": 3312,
+      "horizon_h": 72,
+      "mean_base_rate_brier": 0.255628,
+      "base_rate_recompute_max_abs_diff": 4.97e-07,
+      "ensemble_vs_base_rate": {
+        "mean_d": -0.044414,
+        "mean_base_rate_brier": 0.255628,
+        "sd_d_per_forecast": 0.177167,
+        "days": 138,
+        "sd_d_daily_mean": 0.04258,
+        "autocorr_daily_lags_1_to_L": [
+          0.7266,
+          0.4205
+        ],
+        "lags_L": 2,
+        "windows": {
+          "14": {
+            "n_days": 14,
+            "n_eff": 4.56,
+            "mde": 0.055833,
+            "mde_relative_to_base_rate_brier": 0.2184,
+            "mde_if_days_were_independent": 0.031864,
+            "naive_mde_if_coin_days_were_independent": 0.027063
+          },
+          "30": {
+            "n_days": 30,
+            "n_eff": 9.41,
+            "mde": 0.038876,
+            "mde_relative_to_base_rate_brier": 0.1521,
+            "mde_if_days_were_independent": 0.021767,
+            "naive_mde_if_coin_days_were_independent": 0.018487
+          },
+          "90": {
+            "n_days": 90,
+            "n_eff": 27.61,
+            "mde": 0.022689,
+            "mde_relative_to_base_rate_brier": 0.0888,
+            "mde_if_days_were_independent": 0.012567,
+            "naive_mde_if_coin_days_were_independent": 0.010674
+          }
+        }
+      },
+      "quant_vs_base_rate": {
+        "mean_d": -0.041717,
+        "mean_base_rate_brier": 0.255628,
+        "sd_d_per_forecast": 0.254563,
+        "days": 138,
+        "sd_d_daily_mean": 0.061498,
+        "autocorr_daily_lags_1_to_L": [
+          0.743,
+          0.4687
+        ],
+        "lags_L": 2,
+        "windows": {
+          "14": {
+            "n_days": 14,
+            "n_eff": 4.4,
+            "mde": 0.082111,
+            "mde_relative_to_base_rate_brier": 0.3212,
+            "mde_if_days_were_independent": 0.046021,
+            "naive_mde_if_coin_days_were_independent": 0.038885
+          },
+          "30": {
+            "n_days": 30,
+            "n_eff": 9.06,
+            "mde": 0.057209,
+            "mde_relative_to_base_rate_brier": 0.2238,
+            "mde_if_days_were_independent": 0.031438,
+            "naive_mde_if_coin_days_were_independent": 0.026564
+          },
+          "90": {
+            "n_days": 90,
+            "n_eff": 26.58,
+            "mde": 0.0334,
+            "mde_relative_to_base_rate_brier": 0.1307,
+            "mde_if_days_were_independent": 0.018151,
+            "naive_mde_if_coin_days_were_independent": 0.015337
+          }
+        }
+      },
+      "excluding_first_30_days": {
+        "resolved_forecasts": 2592,
+        "ensemble_vs_base_rate": {
+          "mean_d": -0.041251,
+          "mean_base_rate_brier": 0.272434,
+          "sd_d_per_forecast": 0.178785,
+          "days": 108,
+          "sd_d_daily_mean": 0.043393,
+          "autocorr_daily_lags_1_to_L": [
+            0.7348,
+            0.4663
+          ],
+          "lags_L": 2,
+          "windows": {
+            "14": {
+              "n_days": 14,
+              "n_eff": 4.42,
+              "mde": 0.057759,
+              "mde_relative_to_base_rate_brier": 0.212,
+              "mde_if_days_were_independent": 0.032472,
+              "naive_mde_if_coin_days_were_independent": 0.02731
+            },
+            "30": {
+              "n_days": 30,
+              "n_eff": 9.12,
+              "mde": 0.040242,
+              "mde_relative_to_base_rate_brier": 0.1477,
+              "mde_if_days_were_independent": 0.022183,
+              "naive_mde_if_coin_days_were_independent": 0.018656
+            },
+            "90": {
+              "n_days": 90,
+              "n_eff": 26.75,
+              "mde": 0.023494,
+              "mde_relative_to_base_rate_brier": 0.0862,
+              "mde_if_days_were_independent": 0.012807,
+              "naive_mde_if_coin_days_were_independent": 0.010771
+            }
+          }
+        },
+        "quant_vs_base_rate": {
+          "mean_d": -0.036978,
+          "mean_base_rate_brier": 0.272434,
+          "sd_d_per_forecast": 0.255172,
+          "days": 108,
+          "sd_d_daily_mean": 0.0625,
+          "autocorr_daily_lags_1_to_L": [
+            0.7498,
+            0.5054
+          ],
+          "lags_L": 2,
+          "windows": {
+            "14": {
+              "n_days": 14,
+              "n_eff": 4.3,
+              "mde": 0.084432,
+              "mde_relative_to_base_rate_brier": 0.3099,
+              "mde_if_days_were_independent": 0.046771,
+              "naive_mde_if_coin_days_were_independent": 0.038978
+            },
+            "30": {
+              "n_days": 30,
+              "n_eff": 8.84,
+              "mde": 0.058853,
+              "mde_relative_to_base_rate_brier": 0.216,
+              "mde_if_days_were_independent": 0.031951,
+              "naive_mde_if_coin_days_were_independent": 0.026627
+            },
+            "90": {
+              "n_days": 90,
+              "n_eff": 25.93,
+              "mde": 0.034369,
+              "mde_relative_to_base_rate_brier": 0.1262,
+              "mde_if_days_were_independent": 0.018447,
+              "naive_mde_if_coin_days_were_independent": 0.015373
+            }
+          }
+        }
+      }
+    },
+    "liq_touch_7d": {
+      "resolved_forecasts": 3312,
+      "horizon_h": 168,
+      "mean_base_rate_brier": 0.073751,
+      "base_rate_recompute_max_abs_diff": 4.99e-07,
+      "ensemble_vs_base_rate": {
+        "mean_d": -0.011031,
+        "mean_base_rate_brier": 0.073751,
+        "sd_d_per_forecast": 0.049345,
+        "days": 138,
+        "sd_d_daily_mean": 0.04678,
+        "autocorr_daily_lags_1_to_L": [
+          0.8536,
+          0.7062,
+          0.561,
+          0.41,
+          0.262,
+          0.1218
+        ],
+        "lags_L": 6,
+        "windows": {
+          "14": {
+            "n_days": 14,
+            "n_eff": 2.44,
+            "mde": 0.083863,
+            "mde_relative_to_base_rate_brier": 1.1371,
+            "mde_if_days_were_independent": 0.035007,
+            "naive_mde_if_coin_days_were_independent": 0.007538
+          },
+          "30": {
+            "n_days": 30,
+            "n_eff": 4.75,
+            "mde": 0.060121,
+            "mde_relative_to_base_rate_brier": 0.8152,
+            "mde_if_days_were_independent": 0.023914,
+            "naive_mde_if_coin_days_were_independent": 0.005149
+          },
+          "90": {
+            "n_days": 90,
+            "n_eff": 13.51,
+            "mde": 0.03563,
+            "mde_relative_to_base_rate_brier": 0.4831,
+            "mde_if_days_were_independent": 0.013807,
+            "naive_mde_if_coin_days_were_independent": 0.002973
+          }
+        }
+      },
+      "quant_vs_base_rate": {
+        "mean_d": -0.011794,
+        "mean_base_rate_brier": 0.073751,
+        "sd_d_per_forecast": 0.061677,
+        "days": 138,
+        "sd_d_daily_mean": 0.053585,
+        "autocorr_daily_lags_1_to_L": [
+          0.8443,
+          0.6903,
+          0.5473,
+          0.401,
+          0.2549,
+          0.1141
+        ],
+        "lags_L": 6,
+        "windows": {
+          "14": {
+            "n_days": 14,
+            "n_eff": 2.48,
+            "mde": 0.095251,
+            "mde_relative_to_base_rate_brier": 1.2915,
+            "mde_if_days_were_independent": 0.040099,
+            "naive_mde_if_coin_days_were_independent": 0.009421
+          },
+          "30": {
+            "n_days": 30,
+            "n_eff": 4.83,
+            "mde": 0.068255,
+            "mde_relative_to_base_rate_brier": 0.9255,
+            "mde_if_days_were_independent": 0.027393,
+            "naive_mde_if_coin_days_were_independent": 0.006436
+          },
+          "90": {
+            "n_days": 90,
+            "n_eff": 13.76,
+            "mde": 0.040442,
+            "mde_relative_to_base_rate_brier": 0.5484,
+            "mde_if_days_were_independent": 0.015815,
+            "naive_mde_if_coin_days_were_independent": 0.003716
+          }
+        }
+      },
+      "excluding_first_30_days": {
+        "resolved_forecasts": 2592,
+        "ensemble_vs_base_rate": {
+          "mean_d": -0.000674,
+          "mean_base_rate_brier": 0.073828,
+          "sd_d_per_forecast": 0.015237,
+          "days": 108,
+          "sd_d_daily_mean": 0.003041,
+          "autocorr_daily_lags_1_to_L": [
+            0.5522,
+            0.2709,
+            -0.026,
+            0.0056,
+            -0.1355,
+            -0.0115
+          ],
+          "lags_L": 6,
+          "windows": {
+            "14": {
+              "n_days": 14,
+              "n_eff": 6.17,
+              "mde": 0.003429,
+              "mde_relative_to_base_rate_brier": 0.0464,
+              "mde_if_days_were_independent": 0.002276,
+              "naive_mde_if_coin_days_were_independent": 0.002327
+            },
+            "30": {
+              "n_days": 30,
+              "n_eff": 13.09,
+              "mde": 0.002354,
+              "mde_relative_to_base_rate_brier": 0.0319,
+              "mde_if_days_were_independent": 0.001555,
+              "naive_mde_if_coin_days_were_independent": 0.00159
+            },
+            "90": {
+              "n_days": 90,
+              "n_eff": 39.05,
+              "mde": 0.001363,
+              "mde_relative_to_base_rate_brier": 0.0185,
+              "mde_if_days_were_independent": 0.000898,
+              "naive_mde_if_coin_days_were_independent": 0.000918
+            }
+          }
+        },
+        "quant_vs_base_rate": {
+          "mean_d": -0.000127,
+          "mean_base_rate_brier": 0.073828,
+          "sd_d_per_forecast": 0.034398,
+          "days": 108,
+          "sd_d_daily_mean": 0.007273,
+          "autocorr_daily_lags_1_to_L": [
+            0.5898,
+            0.2926,
+            0.0721,
+            0.0987,
+            -0.0367,
+            0.01
+          ],
+          "lags_L": 6,
+          "windows": {
+            "14": {
+              "n_days": 14,
+              "n_eff": 4.97,
+              "mde": 0.009132,
+              "mde_relative_to_base_rate_brier": 0.1237,
+              "mde_if_days_were_independent": 0.005443,
+              "naive_mde_if_coin_days_were_independent": 0.005254
+            },
+            "30": {
+              "n_days": 30,
+              "n_eff": 10.2,
+              "mde": 0.006377,
+              "mde_relative_to_base_rate_brier": 0.0864,
+              "mde_if_days_were_independent": 0.003718,
+              "naive_mde_if_coin_days_were_independent": 0.003589
+            },
+            "90": {
+              "n_days": 90,
+              "n_eff": 29.84,
+              "mde": 0.003728,
+              "mde_relative_to_base_rate_brier": 0.0505,
+              "mde_if_days_were_independent": 0.002147,
+              "naive_mde_if_coin_days_were_independent": 0.002072
+            }
+          }
+        }
+      }
+    },
+    "up_7d": {
+      "resolved_forecasts": 3312,
+      "horizon_h": 168,
+      "mean_base_rate_brier": 0.276756,
+      "base_rate_recompute_max_abs_diff": 4.97e-07,
+      "ensemble_vs_base_rate": {
+        "mean_d": -0.010892,
+        "mean_base_rate_brier": 0.276756,
+        "sd_d_per_forecast": 0.059178,
+        "days": 138,
+        "sd_d_daily_mean": 0.03373,
+        "autocorr_daily_lags_1_to_L": [
+          0.6407,
+          0.4391,
+          0.182,
+          0.0657,
+          -0.1309,
+          -0.1182
+        ],
+        "lags_L": 6,
+        "windows": {
+          "14": {
+            "n_days": 14,
+            "n_eff": 4.64,
+            "mde": 0.043858,
+            "mde_relative_to_base_rate_brier": 0.1585,
+            "mde_if_days_were_independent": 0.025241,
+            "naive_mde_if_coin_days_were_independent": 0.00904
+          },
+          "30": {
+            "n_days": 30,
+            "n_eff": 9.7,
+            "mde": 0.030323,
+            "mde_relative_to_base_rate_brier": 0.1096,
+            "mde_if_days_were_independent": 0.017243,
+            "naive_mde_if_coin_days_were_independent": 0.006175
+          },
+          "90": {
+            "n_days": 90,
+            "n_eff": 28.71,
+            "mde": 0.017628,
+            "mde_relative_to_base_rate_brier": 0.0637,
+            "mde_if_days_were_independent": 0.009955,
+            "naive_mde_if_coin_days_were_independent": 0.003565
+          }
+        }
+      },
+      "quant_vs_base_rate": {
+        "mean_d": -0.024478,
+        "mean_base_rate_brier": 0.276756,
+        "sd_d_per_forecast": 0.145398,
+        "days": 138,
+        "sd_d_daily_mean": 0.106329,
+        "autocorr_daily_lags_1_to_L": [
+          0.7322,
+          0.4776,
+          0.1415,
+          0.0283,
+          -0.0896,
+          -0.0751
+        ],
+        "lags_L": 6,
+        "windows": {
+          "14": {
+            "n_days": 14,
+            "n_eff": 4.32,
+            "mde": 0.14323,
+            "mde_relative_to_base_rate_brier": 0.5175,
+            "mde_if_days_were_independent": 0.079569,
+            "naive_mde_if_coin_days_were_independent": 0.02221
+          },
+          "30": {
+            "n_days": 30,
+            "n_eff": 8.98,
+            "mde": 0.099359,
+            "mde_relative_to_base_rate_brier": 0.359,
+            "mde_if_days_were_independent": 0.054356,
+            "naive_mde_if_coin_days_were_independent": 0.015172
+          },
+          "90": {
+            "n_days": 90,
+            "n_eff": 26.47,
+            "mde": 0.057869,
+            "mde_relative_to_base_rate_brier": 0.2091,
+            "mde_if_days_were_independent": 0.031383,
+            "naive_mde_if_coin_days_were_independent": 0.00876
+          }
+        }
+      },
+      "excluding_first_30_days": {
+        "resolved_forecasts": 2592,
+        "ensemble_vs_base_rate": {
+          "mean_d": -0.005321,
+          "mean_base_rate_brier": 0.255401,
+          "sd_d_per_forecast": 0.050398,
+          "days": 108,
+          "sd_d_daily_mean": 0.018665,
+          "autocorr_daily_lags_1_to_L": [
+            0.5733,
+            0.2463,
+            0.0277,
+            -0.0738,
+            -0.1523,
+            -0.1209
+          ],
+          "lags_L": 6,
+          "windows": {
+            "14": {
+              "n_days": 14,
+              "n_eff": 6.7,
+              "mde": 0.020198,
+              "mde_relative_to_base_rate_brier": 0.0791,
+              "mde_if_days_were_independent": 0.013968,
+              "naive_mde_if_coin_days_were_independent": 0.007698
+            },
+            "30": {
+              "n_days": 30,
+              "n_eff": 14.69,
+              "mde": 0.013638,
+              "mde_relative_to_base_rate_brier": 0.0534,
+              "mde_if_days_were_independent": 0.009542,
+              "naive_mde_if_coin_days_were_independent": 0.005259
+            },
+            "90": {
+              "n_days": 90,
+              "n_eff": 44.67,
+              "mde": 0.007819,
+              "mde_relative_to_base_rate_brier": 0.0306,
+              "mde_if_days_were_independent": 0.005509,
+              "naive_mde_if_coin_days_were_independent": 0.003036
+            }
+          }
+        },
+        "quant_vs_base_rate": {
+          "mean_d": -0.005984,
+          "mean_base_rate_brier": 0.255401,
+          "sd_d_per_forecast": 0.091651,
+          "days": 108,
+          "sd_d_daily_mean": 0.034125,
+          "autocorr_daily_lags_1_to_L": [
+            0.5761,
+            0.2554,
+            0.0344,
+            -0.0715,
+            -0.154,
+            -0.1202
+          ],
+          "lags_L": 6,
+          "windows": {
+            "14": {
+              "n_days": 14,
+              "n_eff": 6.59,
+              "mde": 0.037219,
+              "mde_relative_to_base_rate_brier": 0.1457,
+              "mde_if_days_were_independent": 0.025537,
+              "naive_mde_if_coin_days_were_independent": 0.014
+            },
+            "30": {
+              "n_days": 30,
+              "n_eff": 14.43,
+              "mde": 0.025156,
+              "mde_relative_to_base_rate_brier": 0.0985,
+              "mde_if_days_were_independent": 0.017445,
+              "naive_mde_if_coin_days_were_independent": 0.009564
+            },
+            "90": {
+              "n_days": 90,
+              "n_eff": 43.83,
+              "mde": 0.014433,
+              "mde_relative_to_base_rate_brier": 0.0565,
+              "mde_if_days_were_independent": 0.010072,
+              "naive_mde_if_coin_days_were_independent": 0.005522
+            }
+          }
+        }
+      }
+    },
+    "vol_up_24h": {
+      "resolved_forecasts": 3312,
+      "horizon_h": 24,
+      "mean_base_rate_brier": 0.240318,
+      "base_rate_recompute_max_abs_diff": 4.98e-07,
+      "ensemble_vs_base_rate": {
+        "mean_d": -0.019329,
+        "mean_base_rate_brier": 0.240318,
+        "sd_d_per_forecast": 0.100208,
+        "days": 138,
+        "sd_d_daily_mean": 0.055524,
+        "autocorr_daily_lags_1_to_L": [
+          0.4843
+        ],
+        "lags_L": 1,
+        "windows": {
+          "14": {
+            "n_days": 14,
+            "n_eff": 7.37,
+            "mde": 0.057264,
+            "mde_relative_to_base_rate_brier": 0.2383,
+            "mde_if_days_were_independent": 0.041551,
+            "naive_mde_if_coin_days_were_independent": 0.015307
+          },
+          "30": {
+            "n_days": 30,
+            "n_eff": 15.49,
+            "mde": 0.039497,
+            "mde_relative_to_base_rate_brier": 0.1644,
+            "mde_if_days_were_independent": 0.028384,
+            "naive_mde_if_coin_days_were_independent": 0.010457
+          },
+          "90": {
+            "n_days": 90,
+            "n_eff": 45.97,
+            "mde": 0.02293,
+            "mde_relative_to_base_rate_brier": 0.0954,
+            "mde_if_days_were_independent": 0.016388,
+            "naive_mde_if_coin_days_were_independent": 0.006037
+          }
+        }
+      },
+      "quant_vs_base_rate": {
+        "mean_d": -0.017304,
+        "mean_base_rate_brier": 0.240318,
+        "sd_d_per_forecast": 0.179383,
+        "days": 138,
+        "sd_d_daily_mean": 0.105574,
+        "autocorr_daily_lags_1_to_L": [
+          0.4876
+        ],
+        "lags_L": 1,
+        "windows": {
+          "14": {
+            "n_days": 14,
+            "n_eff": 7.35,
+            "mde": 0.109059,
+            "mde_relative_to_base_rate_brier": 0.4538,
+            "mde_if_days_were_independent": 0.079004,
+            "naive_mde_if_coin_days_were_independent": 0.027401
+          },
+          "30": {
+            "n_days": 30,
+            "n_eff": 15.44,
+            "mde": 0.075224,
+            "mde_relative_to_base_rate_brier": 0.313,
+            "mde_if_days_were_independent": 0.05397,
+            "naive_mde_if_coin_days_were_independent": 0.018719
+          },
+          "90": {
+            "n_days": 90,
+            "n_eff": 45.82,
+            "mde": 0.043672,
+            "mde_relative_to_base_rate_brier": 0.1817,
+            "mde_if_days_were_independent": 0.03116,
+            "naive_mde_if_coin_days_were_independent": 0.010807
+          }
+        }
+      },
+      "excluding_first_30_days": {
+        "resolved_forecasts": 2592,
+        "ensemble_vs_base_rate": {
+          "mean_d": -0.01114,
+          "mean_base_rate_brier": 0.235387,
+          "sd_d_per_forecast": 0.090409,
+          "days": 108,
+          "sd_d_daily_mean": 0.03369,
+          "autocorr_daily_lags_1_to_L": [
+            0.2106
+          ],
+          "lags_L": 1,
+          "windows": {
+            "14": {
+              "n_days": 14,
+              "n_eff": 10.06,
+              "mde": 0.029737,
+              "mde_relative_to_base_rate_brier": 0.1263,
+              "mde_if_days_were_independent": 0.025212,
+              "naive_mde_if_coin_days_were_independent": 0.01381
+            },
+            "30": {
+              "n_days": 30,
+              "n_eff": 21.32,
+              "mde": 0.020431,
+              "mde_relative_to_base_rate_brier": 0.0868,
+              "mde_if_days_were_independent": 0.017223,
+              "naive_mde_if_coin_days_were_independent": 0.009434
+            },
+            "90": {
+              "n_days": 90,
+              "n_eff": 63.53,
+              "mde": 0.011835,
+              "mde_relative_to_base_rate_brier": 0.0503,
+              "mde_if_days_were_independent": 0.009944,
+              "naive_mde_if_coin_days_were_independent": 0.005447
+            }
+          }
+        },
+        "quant_vs_base_rate": {
+          "mean_d": -0.006998,
+          "mean_base_rate_brier": 0.235387,
+          "sd_d_per_forecast": 0.158953,
+          "days": 108,
+          "sd_d_daily_mean": 0.06109,
+          "autocorr_daily_lags_1_to_L": [
+            0.1234
+          ],
+          "lags_L": 1,
+          "windows": {
+            "14": {
+              "n_days": 14,
+              "n_eff": 11.39,
+              "mde": 0.050685,
+              "mde_relative_to_base_rate_brier": 0.2153,
+              "mde_if_days_were_independent": 0.045716,
+              "naive_mde_if_coin_days_were_independent": 0.02428
+            },
+            "30": {
+              "n_days": 30,
+              "n_eff": 24.22,
+              "mde": 0.034757,
+              "mde_relative_to_base_rate_brier": 0.1477,
+              "mde_if_days_were_independent": 0.03123,
+              "naive_mde_if_coin_days_were_independent": 0.016587
+            },
+            "90": {
+              "n_days": 90,
+              "n_eff": 72.34,
+              "mde": 0.020111,
+              "mde_relative_to_base_rate_brier": 0.0854,
+              "mde_if_days_were_independent": 0.018031,
+              "naive_mde_if_coin_days_were_independent": 0.009576
+            }
+          }
+        }
+      }
+    }
+  }
+}

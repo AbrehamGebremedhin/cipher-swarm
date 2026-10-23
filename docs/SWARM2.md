@@ -166,3 +166,58 @@ Pre-registered in `eval_results/watcher_v2_protocol.json` (committed before any 
 - **One regenerated report:** the first run's report mislabeled two diagnostic fields (first and last grid
   point shown as "loosest" and "strictest"). The label fix was committed, the uncommitted report was deleted
   and regenerated. It held no evaluation-half result, and the verdict is unchanged.
+
+## Paired Brier SD and minimum detectable difference (2026-10-23)
+
+Evaluation protocol rule 6 needs the SD of the paired Brier difference before any feature test is sized. Report:
+`eval_results/paired_brier_sd_2026-10-23.json`; code: `cipher_swarm/power.py`
+(`python3 -m cipher_swarm power --scores <scores.db> --data "<what it came from>"`).
+
+**Data.** [Certain] A walk-forward on **real Hyperliquid** hourly history: snapshot `7b17a67d3c5f`, as_of
+2026-10-23 20:00 UTC, 4,900 bars, the 24 placeholder-universe coins. 138 daily cut-offs (2026-06-01 to
+2026-10-17), step 24 h, no simulated AI forecasters, forecaster = the ensemble of the quant baseline and the causal
+base rate (the daily test's `--route none` configuration). 13,248 resolved forecasts, none unresolvable. It is
+in-sample as a design check: the walk-forward is causal, but one window of one venue is one sample, and it is not
+a forward result. The synthetic lab was not used.
+
+**Resolved forecasts per question type:** 3,312 each (`fund_hi`, `up_7d`, `vol_up_24h`, `liq_touch_7d`); 2,592
+each after the first 30 days are dropped.
+
+**Paired difference** d = Brier(ensemble) - Brier(causal base rate); d < 0 means the forecaster is better. The
+causal base rate is the `base_rate` member recorded at forecast time, cross-checked against a recomputation from the
+resolved rows (largest difference 5e-7).
+
+**Minimum detectable difference** (80% power, 5% two-sided) = 2.8 x SD / sqrt(n_eff), with SD the SD of the daily
+mean difference. After dropping the first 30 days (the base rate is 0.5 until outcomes resolve, which flatters the
+forecaster early):
+
+| Question | mean d | SD per forecast | SD of daily mean | n_eff at 14 / 30 / 90 days | MDE at 14 / 30 / 90 days |
+|---|---|---|---|---|---|
+| `fund_hi` | -0.041 | 0.179 | 0.0434 | 4.4 / 9.1 / 26.8 | 0.058 / 0.040 / 0.023 |
+| `up_7d` | -0.005 | 0.050 | 0.0187 | 6.7 / 14.7 / 44.7 | 0.020 / 0.014 / 0.008 |
+| `vol_up_24h` | -0.011 | 0.090 | 0.0337 | 10.1 / 21.3 / 63.5 | 0.030 / 0.020 / 0.012 |
+| `liq_touch_7d` | -0.001 | 0.015 | 0.0030 | 6.2 / 13.1 / 39.1 | 0.0034 / 0.0024 / 0.0014 |
+
+With the warm-up included (a test that starts from a fresh scoreboard looks like this at first) the MDEs are
+larger, especially for `liq_touch_7d`, whose SD is 15 times higher in the first days (0.047 vs 0.003): 0.084 /
+0.060 / 0.036 at 14 / 30 / 90 days. Both versions, relative MDEs (as a share of the base-rate Brier), and the
+other forecaster (quant alone) are in the JSON.
+
+**What n_eff assumes.**
+- The unit of independence is the **day**: the 24 coins' forecasts on one day share the market's moves, so they are
+  averaged into one daily difference. Counting every coin-day as independent would give MDEs several times too small
+  (the JSON shows that figure, labelled naive).
+- Across days, a forecast's outcome window overlaps the next (horizon / 24 - 1) days' forecasts, so the daily
+  difference is autocorrelated up to that lag and no further: n_eff = n / (1 + 2 sum (1 - k/n) rho_k), rho_k
+  estimated from this window and treated as the truth for a test of n days, capped at n.
+- [Likely] That overstates n_eff somewhat: the sample autocorrelation at the last assumed lag is still 0.12 for
+  `liq_touch_7d` (all days), volatility regimes persist, and rho is estimated from only 138 days (standard error
+  about 0.085 per lag).
+
+**What it means.** [Likely] The restarted 14-day forward test cannot detect edges of the size seen here: at 14
+days every question type's MDE is larger than its in-sample mean difference (`fund_hi` 0.058 against -0.041,
+`vol_up_24h` 0.030 against -0.011, `up_7d` 0.020 against -0.005, `liq_touch_7d` 0.0034 against -0.0007), and
+`liq_touch_7d` shows essentially no edge over its base rate once the warm-up is out. At 90 days only `fund_hi`
+(-0.041 against an MDE of 0.023) clears its MDE; `vol_up_24h` is borderline (-0.011 against 0.012), and `up_7d`
+(-0.005 against 0.008) and `liq_touch_7d` (-0.0007 against 0.0014) do not. The restarted test's causal base rate
+also starts at 0.5, so its first days are warm-up in this sense: a win over the base rate in them says little.

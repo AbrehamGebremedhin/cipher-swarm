@@ -108,6 +108,7 @@ class TestPairing(unittest.TestCase):
         for n in ("14", "30", "90"):
             w = e["windows"][n]
             self.assertAlmostEqual(w["mde"], 2.8 * e["sd_d_daily_mean"] / math.sqrt(w["n_eff"]), places=4)
+            self.assertAlmostEqual(w["mde_relative_to_base_rate_brier"], w["mde"] / e["mean_base_rate_brier"], places=3)
             self.assertLessEqual(w["n_eff"], int(n))
         self.assertGreater(e["windows"]["14"]["mde"], e["windows"]["90"]["mde"])  # longer tests detect smaller effects
         self.assertGreater(e["windows"]["30"]["mde"], e["windows"]["30"]["naive_mde_if_coin_days_were_independent"])
