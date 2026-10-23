@@ -323,11 +323,17 @@ class TestProtocolOrderAndGuards(Base):
         with mock.patch.object(W, "MIN_KEPT", 10 ** 6):
             rules = W.tune(self.snap, self.ppath, self.rules, enforce_commit=False)
         self.assertIsNone(rules["selected"])
-        real = W.build_rows
-        with mock.patch.object(W, "build_rows", side_effect=lambda *a, **k: self.fail("evaluation rows were built")):
+        real, halves = W.build_rows, []
+        with mock.patch.object(W, "build_rows", side_effect=lambda *a, **k: (halves.append(a[3]), real(*a, **k))[1]):
             rep = W.evaluate(self.snap, self.out, self.ppath, self.rules, enforce_commit=False)
         self.assertTrue(rep["verdict"].startswith("FAIL: no grid point"))
         self.assertIsNone(rep["evaluation"])
+        self.assertEqual(halves, [("tuning",)])  # only the counts-only diagnostic ran, and only on the tuning half
+        d = rep["diagnostics_tuning_half_counts_only"]
+        self.assertEqual(d["grid_points"], 299)
+        self.assertEqual(d["meet_both"], 0)
+        self.assertGreater(d["meet_cap"] + d["meet_min_kept"], -1)
+        self.assertNotIn("precision", json.dumps(d))  # counts only: no outcome labels reach the diagnostic
 
     def test_one_shot_guards(self):
         with mock.patch.object(W, "MIN_KEPT", 8):

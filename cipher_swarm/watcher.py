@@ -471,6 +471,29 @@ def tune(snapshot: str, protocol_path: Optional[str] = None, rules_out: Optional
     return out
 
 
+def feasibility_counts(snapshot: str, protocol: dict) -> dict:
+    """Why the grid was (in)feasible: kept-trigger counts and fire-day shares per grid point on the TUNING half. Counts
+    only, no outcome labels, so it cannot guide a re-tune; it only explains a failure."""
+    pts = grid_points(protocol)
+    rows, _, _ = _prepare(snapshot, protocol, ("tuning",))
+    tr, days = protocol["trigger_rules"], _days(rows)
+    lows = [min(x for x in col if x is not None) for col in zip(*pts)]
+    pre = [r for r in rows if r[Z1] >= lows[0] or r[Z4] >= lows[1] or r[VOL] >= lows[2] or r[PREM] >= lows[3]]
+    stats = []
+    for g in pts:
+        kept, _, _ = select_triggers([(r, f) for r in pre if (f := fired_families(r, g))], tr["cooldown_h"], tr["daily_cap"])
+        stats.append((g, len(kept), _days([r for r, _ in kept]) / days))
+    point = lambda x: {"thresholds": dict(zip(FAMILIES, x[0])), "kept": x[1], "fire_day_share": round(x[2], 4)}
+    cap_ok = [x for x in stats if x[2] <= FIRE_DAY_CAP]
+    enough = [x for x in stats if x[1] >= MIN_KEPT]
+    return {"grid_points": len(stats), "tuning_days": days, "meet_cap": len(cap_ok), "meet_min_kept": len(enough),
+            "meet_both": sum(1 for x in stats if x[2] <= FIRE_DAY_CAP and x[1] >= MIN_KEPT),
+            "most_kept_among_points_meeting_cap": point(max(cap_ok, key=lambda x: (x[1], -x[2]))) if cap_ok else None,
+            "lowest_fire_day_share_among_points_with_enough_kept": point(min(enough, key=lambda x: (x[2], -x[1])))
+            if enough else None,
+            "loosest_point": point(stats[0]), "strictest_point": point(stats[-1])}
+
+
 def _by_rule(kept: list) -> dict:
     out = {f: {"triggers": 0, "spikes": 0} for f in FAMILIES}
     for r, fired in kept:
@@ -516,7 +539,8 @@ def evaluate(snapshot: str, out_path: str, protocol_path: Optional[str] = None, 
 
     if rules.get("selected") is None:
         return finish(f"FAIL: no grid point met the firing cap ({FIRE_DAY_CAP:.0%} of days) and the minimum trigger count on the tuning "
-                      "half, so v2 was not evaluated. Experiment 1 stops; no v3.", {"evaluation": None})
+                      "half, so v2 was not evaluated. Experiment 1 stops; no v3.",
+                      {"evaluation": None, "diagnostics_tuning_half_counts_only": feasibility_counts(snapshot, protocol)})
     g = tuple(next((r[k] for r in rules["rules"] if r["id"] == f for k in ("z", "ratio", "threshold") if k in r), None)
               for f in FAMILIES)
     rows, skipped, snap_id = _prepare(snapshot, protocol, ("evaluation",))
