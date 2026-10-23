@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "note": "Frozen trigger rules for the watcher dry-run. Thresholds were set before any dry-run result was seen. Changing anything here is a new trial: bump version, keep the old file in git history, and log the change.",
+  "rules": [
+    {"id": "ret1h_z", "kind": "abs_return_z", "bars": 1, "lookback_h": 168, "z": 4.0},
+    {"id": "ret4h_z", "kind": "abs_return_z", "bars": 4, "lookback_h": 168, "z": 4.0},
+    {"id": "volume_x5", "kind": "volume_ratio", "lookback_h": 168, "ratio": 5.0},
+    {"id": "premium_jump", "kind": "premium_abs_change", "threshold": 0.001},
+    {"id": "oi_jump", "kind": "oi_change_pct", "window_h": 1, "pct": 5.0, "live_only": true}
+  ],
+  "cooldown_h": 6,
+  "daily_cap": 12,
+  "outcome": {"kind": "rv24_spike", "horizon_h": 24, "ref_h": 168, "mult": 1.5},
+  "kill": {"max_fire_day_share": 0.5, "min_lift": 1.0}
+}

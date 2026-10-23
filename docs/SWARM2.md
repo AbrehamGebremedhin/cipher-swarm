@@ -1,0 +1,113 @@
+# Swarm 2.0: phase 1 (archive and dry-run)
+
+Phase 1 of "Swarm 2.0: research and plan". It adds a data layer and an offline experiment. It does not change
+the brief, the Cipher v2 gate, `daily.sh`, or any role. Nothing here starts a swarm run or calls a model.
+
+## Collector (`cipher_swarm/collector.py`, `collect.sh`)
+
+Every 30 minutes the collector appends to its own SQLite file (default `archive/collector.db`, gitignored).
+It never writes to a run database, a snapshot or `scores.db`, and it refuses to open one.
+
+| Request (Hyperliquid `POST /info`) | Stored | Table |
+|---|---|---|
+| `metaAndAssetCtxs` | open interest, current funding, premium, mark and oracle price | `asset_ctx` |
+| `predictedFundings` (HlPerp entry) | predicted rate, interval, next settlement time | `predicted` |
+| a failed request, a coin missing from the response, a run in the blackout, a slot with no run | the reason | `no_data` |
+
+- Every row has `event_ts` and `fetched_at`. Neither endpoint returns a timestamp, so `event_ts` is the
+  observation time.
+- Every table is append-only: SQLite triggers refuse UPDATE and DELETE.
+- Requests go through `live.http_fetch`, so they use the exporter's retry, backoff and Hyperliquid pause
+  settings.
+- No Binance requests, and no keyed or paid feed.
+
+**Schedule.** Install this as its own cron entry. Do not change the daily one.
+
+```
+25,55 * * * *  cd /path/to/cipher-swarm-v2 && ./collect.sh >> archive/collect.log 2>&1
+```
+
+Crontab uses the host's time zone, and these minutes assume UTC. Between 00:00 and 00:20 UTC the collector
+also refuses to fetch and writes `skipped` rows instead, so a wrong schedule cannot collide with the 00:05
+daily run.
+
+## Calendar (`cipher_swarm/econ_calendar.py`)
+
+The calendar is a set of deterministic rows. Each row has a `source`, a `known_since` date and a `status`.
+
+| Kind | Dates from | Status |
+|---|---|---|
+| `fomc` | Federal Reserve FOMC calendar page, 2026 and 2027. The page gives no time of day, so precision is a whole day. 2027 dates are tentative, per the page | sourced |
+| `cpi` | BLS 2026 release schedule and the BLS CPI release page: 08:30 ET, converted to UTC | sourced |
+| `opex_m`, `opex_q` | Rule: last Friday of the month at 08:00 UTC; quarterly in March, June, September and December. Scope is BTC and ETH | **unsourced**: the Deribit page returned HTTP 403 |
+
+- **known_since:** no page I opened says when its schedule was first published, and archived copies could not
+  be fetched. Every row's `known_since` is therefore its retrieval date (2026-10-23). This is conservative:
+  replays before that date see no calendar rows. To move a row's `known_since` earlier, give it a sourced
+  publication date. Never guess one.
+- **Tools skip unsourced rows** and report how many they skipped. To use the options-expiry rows, check
+  Deribit's contract specifications and set their status to `sourced` with that page as the source.
+- **Not included yet:** token unlocks. They need a sourced unlock schedule, and the plan names none.
+
+## Snapshot and tools
+
+`snapshot --source live|hyperliquid --archive archive/collector.db --calendar` copies two things into new
+snapshot tables:
+
+- **Collector rows:** only those with `as_of - hours < fetched_at <= as_of`, into `log_asset_ctx`,
+  `log_predicted` and `log_no_data`.
+- **The calendar:** into `calendar`.
+
+The snapshot rules make the log behave like every other table:
+
+- Cutoff views and the live view both show a log row only when `fetched_at <= as_of`, and a calendar row
+  only when `known_since <= as_of`.
+- These tables are part of the content hash behind the snapshot id.
+- Snapshots without these tables still open.
+- Without the flags, the export is the same as before.
+
+Two new tools are registered, and no role or topic is given either of them yet:
+
+- **`events_since(symbol, hours=24)`:**
+  - counts of observations and of no-data rows, with their reasons
+  - open-interest change, plus the last funding, premium and predicted funding values
+  - the row ids, so a later `events` topic can cite rows that the verifier checks
+- **`calendar_ahead(symbol, hours=168)`:** sourced events that apply to the symbol in the window and were
+  already known at `as_of`.
+
+## Watcher dry-run (`cipher_swarm/watcher.py`, `cipher_swarm/watch_rules.json`)
+
+This is experiment 1:
+
+```
+python3 -m cipher_swarm snapshot --source hyperliquid --hours 4900 --out /tmp/hl-long.db
+python3 -m cipher_swarm watch-dryrun --snapshot /tmp/hl-long.db --days 200 --out /tmp/dryrun.json
+```
+
+- **No LLM.** The dry-run imports no model code, and a test checks this.
+- **Rules file.** Thresholds, the per-symbol cooldown, the daily cap, the spike definition and the kill rule
+  live in `watch_rules.json`. The file is versioned, and the report carries its sha256.
+- **Spike definition.** A spike is a 24h realized volatility more than 1.5 times the trailing 168h realized
+  volatility.
+- **What the report gives:**
+  - triggers per day and the share of days with a trigger
+  - precision (the share of triggers followed by a spike), with a Wilson interval
+  - the unconditional base rate and the lift
+  - a per-rule and per-symbol breakdown, and the full trigger log
+  - a kill verdict
+- **Open-interest rules** are listed as not evaluated: Hyperliquid keeps no OI history, and the archive starts
+  now.
+- **Wilson interval:** overlapping outcome windows make it too narrow, so it is a screen for the kill rule,
+  not a significance test.
+
+## Gate 1: what is needed before phase 2
+
+1. The collector is installed on the host (a new cron entry) and has run cleanly long enough to trust it. Look
+   for `no_data` rows with `failed` or `missed`.
+2. The dry-run has been run on real Hyperliquid history, and you have read the report against the kill rule
+   (fire-day share at most 50%, lift above 1).
+3. The rules file is frozen. Per the evaluation protocol, its hash is anchored on the ledger before the first
+   triggered run. Not done yet: no triggered runs exist.
+
+Anything that changes `watch_rules.json` after the dry-run has been seen is a new trial: bump `version` and
+log it.

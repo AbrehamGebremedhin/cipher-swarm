@@ -303,11 +303,31 @@ def fetch_hyperliquid_symbol(symbol: str, hours: int, now_ms: int, fetch: Fetch 
             "premium": premium, "oi": [], "taker": [], "predicted": [], "funding_hl": []}
 
 
+def copy_archive(db: sqlite3.Connection, archive: str, symbols: list[str], as_of: float, hours: int) -> dict:
+    """Copy collector rows with as_of - hours < fetched_at <= as_of into the snapshot's log_* tables. Rows fetched
+    after as_of (for example during this export) are left out: a replay at as_of could not have seen them."""
+    src = sqlite3.connect(f"file:{archive}?mode=ro", uri=True)
+    n = {}
+    try:
+        marks = ",".join("?" * len(symbols))
+        for table, cols in (("asset_ctx", "id, symbol, event_ts, fetched_at, open_interest, funding, premium, mark_px, oracle_px"),
+                            ("predicted", "id, symbol, event_ts, fetched_at, venue, rate, interval_h, next_ts"),
+                            ("no_data", "id, symbol, source, event_ts, fetched_at, reason")):
+            rows = src.execute(f"SELECT {cols} FROM {table} WHERE symbol IN ({marks}) AND fetched_at>? AND fetched_at<=?",
+                               (*symbols, as_of - hours * 3600, as_of)).fetchall()
+            db.executemany(f"INSERT INTO log_{table} ({cols}) VALUES ({','.join('?' * len(cols.split(',')))})", rows)
+            n[table] = len(rows)
+    finally:
+        src.close()
+    return n
+
+
 def export_snapshot(path: str, universe: dict, hours: int = 1440, fetch: Fetch = http_fetch,
                     now_ms: Optional[int] = None, pause: float = 0.15, historical: bool = False,
-                    source: str = "live") -> str:
+                    source: str = "live", archive: Optional[str] = None, calendar: bool = False) -> str:
     """Fetch every trading symbol and write a snapshot atomically. Training-only symbols are not
-    exported: the swarm never researches them."""
+    exported: the swarm never researches them. archive: a collector archive to copy log rows from
+    (fetched_at <= as_of only). calendar: include the scheduled-event calendar (econ_calendar.py)."""
     if source not in ("live", "hyperliquid"):
         raise ValueError(f"unknown live source: {source}")
     now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
@@ -339,13 +359,21 @@ def export_snapshot(path: str, universe: dict, hours: int = 1440, fetch: Fetch =
         db.executemany("INSERT INTO oi VALUES (?,?,?,?)", [(sym, *r) for r in d["oi"]])
         db.executemany("INSERT INTO funding_hl VALUES (?,?,?)", [(sym, *r) for r in d["funding_hl"]])
         counts[sym] = {k: len(v) for k, v in d.items()}
+    extra = []
+    if archive:
+        extra.append(("log_counts", json.dumps(copy_archive(db, archive, trading_symbols(universe), as_of, hours),
+                                               sort_keys=True)))
+    if calendar:
+        from . import econ_calendar
+        db.executemany(f"INSERT INTO calendar VALUES ({','.join('?' * len(econ_calendar.COLUMNS))})", econ_calendar.rows())
+        extra.append(("calendar_digest", econ_calendar.digest()))
     blob = json.dumps(counts, sort_keys=True)
     # content plus provenance; snapshots exported before this keep the id stored in their meta table
     sid = hashlib.sha256(f"{source}:{as_of}:{universe_digest(universe)}:{content_digest(db)}".encode()).hexdigest()[:12]
     db.executemany("INSERT INTO meta VALUES (?,?)", [
         ("snapshot_id", sid), ("as_of", str(as_of)), ("source", source), ("hours", str(hours)),
         ("counts", blob), ("venue", "Hyperliquid" if source == "hyperliquid" else "Binance"),
-    ] + ([("predicted_observed_at", str(max(observed)))] if observed else []) + ([("unavailable_topics", json.dumps({"oi_check": "no OI history on this venue",
+    ] + ([("predicted_observed_at", str(max(observed)))] if observed else []) + extra + ([("unavailable_topics", json.dumps({"oi_check": "no OI history on this venue",
                                            "flow": "no taker flow history on this venue",
                                            "xvenue": "no Binance comparison data on this venue"}))]
          if source == "hyperliquid" else []) + ([("historical", "1")] if historical else []))

@@ -11,7 +11,8 @@ data, write an exporter that fills the same three tables (meta, candles,
 funding) from your Timescale/Binance fetch; nothing else changes.
 
 Availability rule (one rule for every view): a row of table T stamped ts is visible in a view at
-as_of if and only if ts + KNOWN_AFTER[T] <= as_of. A cutoff view uses as_of = cutoff; the full ("live")
+as_of if and only if ts + KNOWN_AFTER[T] <= as_of. Collector log rows are visible iff fetched_at <= as_of
+and calendar rows iff known_since <= as_of. A cutoff view uses as_of = cutoff; the full ("live")
 view uses as_of = the snapshot's own as_of and applies the same filter, so a live run and a replay at
 the same as_of see exactly the same rows. Exporters must therefore stamp each row no later than the
 moment it counts as known; see live.export_snapshot for observations made during the export.
@@ -66,9 +67,17 @@ CREATE TABLE oi(symbol TEXT, ts INTEGER, oi REAL, volume REAL, PRIMARY KEY(symbo
 CREATE TABLE predicted_funding(symbol TEXT, ts INTEGER, venue TEXT, rate REAL, interval_h REAL, next_ts INTEGER,
                                PRIMARY KEY(symbol, ts, venue));
 CREATE TABLE taker(symbol TEXT, ts INTEGER, buy_vol REAL, sell_vol REAL, PRIMARY KEY(symbol, ts));
+CREATE TABLE log_asset_ctx(id INTEGER PRIMARY KEY, symbol TEXT, event_ts REAL, fetched_at REAL, open_interest REAL,
+                           funding REAL, premium REAL, mark_px REAL, oracle_px REAL);
+CREATE TABLE log_predicted(id INTEGER PRIMARY KEY, symbol TEXT, event_ts REAL, fetched_at REAL, venue TEXT, rate REAL,
+                           interval_h REAL, next_ts INTEGER);
+CREATE TABLE log_no_data(id INTEGER PRIMARY KEY, symbol TEXT, source TEXT, event_ts REAL, fetched_at REAL, reason TEXT);
+CREATE TABLE calendar(id TEXT PRIMARY KEY, kind TEXT, scope TEXT, event_ts INTEGER, precision TEXT, known_since INTEGER,
+                      status TEXT, source TEXT, note TEXT);
 """
 DATA_TABLES = {"candles": "symbol, ts", "funding": "symbol, ts", "funding_hl": "symbol, ts", "premium": "symbol, ts",
-               "oi": "symbol, ts", "predicted_funding": "symbol, ts, venue", "taker": "symbol, ts"}  # -> primary key
+               "oi": "symbol, ts", "predicted_funding": "symbol, ts, venue", "taker": "symbol, ts",
+               "log_asset_ctx": "id", "log_predicted": "id", "log_no_data": "id", "calendar": "id"}  # -> primary key
 
 
 def content_digest(db: sqlite3.Connection) -> str:
@@ -87,6 +96,9 @@ def content_digest(db: sqlite3.Connection) -> str:
 # oi: hourly open interest at bar end and contracts traded during the bar.
 # predicted_funding: the venue's running estimate, observed at ts, of the rate it will settle at next_ts.
 # taker: hourly taker buy and sell volume (aggressor side), ts = bar open time.
+# log_*: rows copied from the 30-minute collector archive (collector.py), keyed by the archive's row id; a row is
+# visible once fetched_at <= as_of. log_no_data marks failed, missed or skipped fetches, so a hole is never silent.
+# calendar: scheduled events (econ_calendar.py); a row is visible once known_since <= as_of.
 
 
 DEFAULT_FUNDING_INTERVALS = {"ARBUSDT": 4, "OPUSDT": 4, "INJUSDT": 1}  # Binance varies the interval per symbol
@@ -274,6 +286,32 @@ class Snapshot:
 
     def taker(self, symbol: str, n: int) -> list[tuple]:
         return self._last("taker", "ts, buy_vol, sell_vol", symbol, n)
+
+    def log(self, table: str, symbol: str, since: float) -> list[tuple]:
+        """Collector rows for the symbol with since < fetched_at <= as_of, oldest first (the log's availability rule)."""
+        if table not in ("log_asset_ctx", "log_predicted", "log_no_data"):
+            raise ValueError(f"not a log table: {table}")
+        if table not in self.tables:
+            return []
+        return self._db.execute(f"SELECT * FROM {table} WHERE symbol=? AND fetched_at>? AND fetched_at<=? "
+                                "ORDER BY fetched_at, id", (symbol, since, self.as_of)).fetchall()
+
+    def has_log(self) -> bool:
+        return "log_no_data" in self.tables and any(
+            self._db.execute(f"SELECT 1 FROM {t} WHERE fetched_at<=? LIMIT 1", (self.as_of,)).fetchone()
+            for t in ("log_asset_ctx", "log_predicted", "log_no_data"))
+
+    def has_calendar(self) -> bool:
+        return "calendar" in self.tables and self._db.execute("SELECT 1 FROM calendar LIMIT 1").fetchone() is not None
+
+    def calendar(self, start: float, end: float) -> list[tuple]:
+        """Calendar rows known by as_of whose event is not over by `start` and starts by `end`. A day-precision
+        event lasts the whole UTC day."""
+        if "calendar" not in self.tables:
+            return []
+        return self._db.execute(
+            "SELECT * FROM calendar WHERE known_since<=? AND event_ts + (CASE precision WHEN 'day' THEN 86400 ELSE 0 END) > ? "
+            "AND event_ts<=? ORDER BY event_ts, id", (self.as_of, start, end)).fetchall()
 
     def close(self):
         self._db.close()
