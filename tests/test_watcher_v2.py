@@ -332,7 +332,9 @@ class TestProtocolOrderAndGuards(Base):
         d = rep["diagnostics_tuning_half_counts_only"]
         self.assertEqual(d["grid_points"], 299)
         self.assertEqual(d["meet_both"], 0)
-        self.assertGreater(d["meet_cap"] + d["meet_min_kept"], -1)
+        self.assertEqual(d["all_families_on_loosest"]["thresholds"], {"ret1h_z": 6, "ret4h_z": 6, "volume_x": 20, "premium_jump": 0.002})
+        self.assertEqual(d["all_families_on_strictest"]["thresholds"], {"ret1h_z": 12, "ret4h_z": 12, "volume_x": 80, "premium_jump": 0.004})
+        self.assertGreaterEqual(d["all_families_on_loosest"]["kept"], d["all_families_on_strictest"]["kept"])
         self.assertNotIn("precision", json.dumps(d))  # counts only: no outcome labels reach the diagnostic
 
     def test_one_shot_guards(self):

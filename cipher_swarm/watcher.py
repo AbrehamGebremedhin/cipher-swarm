@@ -483,6 +483,7 @@ def feasibility_counts(snapshot: str, protocol: dict) -> dict:
     for g in pts:
         kept, _, _ = select_triggers([(r, f) for r in pre if (f := fired_families(r, g))], tr["cooldown_h"], tr["daily_cap"])
         stats.append((g, len(kept), _days([r for r, _ in kept]) / days))
+    by_g = {x[0]: x for x in stats}
     point = lambda x: {"thresholds": dict(zip(FAMILIES, x[0])), "kept": x[1], "fire_day_share": round(x[2], 4)}
     cap_ok = [x for x in stats if x[2] <= FIRE_DAY_CAP]
     enough = [x for x in stats if x[1] >= MIN_KEPT]
@@ -491,7 +492,8 @@ def feasibility_counts(snapshot: str, protocol: dict) -> dict:
             "most_kept_among_points_meeting_cap": point(max(cap_ok, key=lambda x: (x[1], -x[2]))) if cap_ok else None,
             "lowest_fire_day_share_among_points_with_enough_kept": point(min(enough, key=lambda x: (x[2], -x[1])))
             if enough else None,
-            "loosest_point": point(stats[0]), "strictest_point": point(stats[-1])}
+            "all_families_on_loosest": point(by_g[tuple(lows)]),
+            "all_families_on_strictest": point(by_g[tuple(max(x for x in col if x is not None) for col in zip(*pts))])}
 
 
 def _by_rule(kept: list) -> dict:
