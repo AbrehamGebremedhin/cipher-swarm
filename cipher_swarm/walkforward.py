@@ -13,14 +13,12 @@ forecasters (baseline + bias + noise), standing in for real models until live fo
 """
 from __future__ import annotations
 
-import hashlib
-import json
 import random
 from typing import Optional
 
 from . import forecasting as F
 from . import quant as q
-from .scoreboard import Scoreboard
+from .scoreboard import Scoreboard, report_digest
 from .snapshot import Snapshot
 
 H = 3600
@@ -88,7 +86,7 @@ def run(snapshot_path: str, board: Scoreboard, symbols: list, qtypes: Optional[l
                                p_final=round(q.aggregate_logodds([m["p"] for m in members], w, extremize), 6))
                     fs.append(rec)
             doc = {"run_id": f"wf-{int(c)}", "venue": view.venue, "forecasts": fs}
-            doc["digest"] = hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()
+            doc["digest"] = report_digest(doc)
             board.record_run(doc)
             stats["forecasts"] += len(fs)
         finally:

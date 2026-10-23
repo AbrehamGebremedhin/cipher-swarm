@@ -1,7 +1,8 @@
 """Scoreboard: pre-registered forecasts, their outcomes, and per-agent track records.
 
-A forecast enters the scoreboard only together with the run's forecast report, whose digest must
-match the one committed in the run's final ledger anchor (when a ledger was used). Resolution is
+A forecast enters the scoreboard only together with the run's forecast report. The report's digest is
+recomputed from its content and must match the `digest` field, ledger or not; when a ledger was used it
+must also match the one committed in the run's final ledger anchor. Resolution is
 recomputed from snapshot data, never typed in. Agent statistics (verifier pass rate, defense
 verdicts, forecast Brier scores) accumulate here and feed reputation weights.
 """
@@ -29,6 +30,13 @@ CREATE TABLE IF NOT EXISTS state(k TEXT PRIMARY KEY, v TEXT);
 PRIOR_N = 10          # shrink sparse track records toward a coin-flip forecaster
 PRIOR_BRIER = 0.25
 RM_GAMMA0, RM_LAMBDA, RM_BETA = 0.05, 0.05, 0.6
+
+
+def report_digest(doc: dict) -> str:
+    """sha256 of the canonical JSON of a forecast report minus its own `digest` field: the bytes forecast_report
+    hashed before the field existed."""
+    body = {k: v for k, v in doc.items() if k != "digest"}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def causal_counts(rows: list, at: Optional[list] = None) -> list:
@@ -119,7 +127,10 @@ class Scoreboard:
 
     # -------------------------------------------------------------- forecasts
     def record_run(self, doc: dict, committed: Optional[dict] = None, require_commit: bool = False) -> int:
-        """Store a run's forecast report. With require_commit, the committed digest must match the doc."""
+        """Store a run's forecast report. Its digest is recomputed from the content and must match the stored field;
+        with require_commit, the committed digest must match too."""
+        if not doc.get("digest") or report_digest(doc) != doc["digest"]:
+            raise ValueError("forecast report digest does not match its content; refusing to record")
         if require_commit and (not committed or committed.get("forecast_digest") != doc["digest"]):
             raise ValueError("forecast report is not committed on the ledger with this digest; refusing to record")
         self.ensure_venue(doc.get("venue", "Binance"))

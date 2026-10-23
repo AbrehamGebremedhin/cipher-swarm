@@ -4,14 +4,16 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
-from cipher_swarm.scoreboard import Scoreboard
+from cipher_swarm.scoreboard import Scoreboard, report_digest
 
 
 def report(venue="Binance", run_id="first"):
-    return {"run_id": run_id, "venue": venue, "forecasts": [{
+    doc = {"run_id": run_id, "venue": venue, "forecasts": [{
         "qid": "funding", "symbol": "BTCUSDT", "qtype": "funding_positive",
         "t0": 100, "horizon_h": 24, "params": {}, "p_final": 0.6, "members": [],
     }]}
+    doc["digest"] = report_digest(doc)
+    return doc
 
 
 class TestVenueGuard(unittest.TestCase):
@@ -34,6 +36,7 @@ class TestVenueGuard(unittest.TestCase):
         try:
             doc = report()
             del doc["venue"]
+            doc["digest"] = report_digest(doc)
             board.record_run(doc)
             self.assertEqual(board.get_state("venue"), "Binance")
         finally:
