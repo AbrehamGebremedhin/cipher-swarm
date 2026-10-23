@@ -42,6 +42,9 @@ def main(argv=None) -> int:
     if first == ["collect"]:  # the 30-minute collector (collect.sh): needs no keys, so .env is not loaded
         from .collector import main as collect_main
         return collect_main((sys.argv[1:] if argv is None else argv)[1:])
+    if first == ["watch-v2"]:  # rules v2 trial (tune / evaluate): no keys, no model calls
+        from .watcher import main_v2
+        return main_v2((sys.argv[1:] if argv is None else argv)[1:])
     if first == ["watch-dryrun"]:  # experiment 1: trigger rules on history, no model calls, no keys
         from .watcher import main as watch_main
         return watch_main((sys.argv[1:] if argv is None else argv)[1:])
