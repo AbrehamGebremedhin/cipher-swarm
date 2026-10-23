@@ -9,7 +9,7 @@ from unittest import mock
 
 from cipher_swarm import forecasting as F
 from cipher_swarm.cli import main
-from cipher_swarm.scoreboard import Scoreboard
+from cipher_swarm.scoreboard import Scoreboard, report_digest
 from cipher_swarm.snapshot import DEFAULT_UNIVERSE, Snapshot, build_snapshot, trading_symbols
 
 H = 3600
@@ -40,7 +40,9 @@ class TestResolvePath(unittest.TestCase):
                 r["p_final"] = r["p_quant"]
             n_short = sum(1 for r in recs if r["horizon_h"] <= 100)
             board = Scoreboard(os.path.join(dd, "scores.db"))
-            self.assertEqual(board.record_run({"run_id": "daily-x", "forecasts": recs, "digest": "d"}), len(recs))
+            doc = {"run_id": "daily-x", "forecasts": recs}
+            doc["digest"] = report_digest(doc)
+            self.assertEqual(board.record_run(doc), len(recs))
             board.close()
             scores = os.path.join(dd, "scores.db")
 

@@ -8,7 +8,7 @@ Run everything from the repo root. Stop at the first stage that fails, and keep 
 
 ```bash
 python3 --version                                   # needs 3.11+
-python3 -W ignore -m unittest discover -s tests     # expect: Ran 237 tests ... OK (about 7 min; on Windows use WSL, the chaos tests need SIGKILL)
+python3 -W ignore -m unittest discover -s tests     # expect: Ran 295 tests ... OK (about 6 min; on Windows use WSL, the chaos tests need SIGKILL)
 ```
 **Pass:** OK. **If not:** don't go further; the failure is environmental (Python version, disk).
 
@@ -31,7 +31,7 @@ python3 -m cipher_swarm gate --brief runs/offline/alloc.json --max-age 1e9      
 python3 -m cipher_swarm verify-ledger --db runs/offline/swarm.db --run-id offline1 --ledger local:runs/offline/ledger.db
 ```
 **Pass:**
-- coverage 210/216 (the 6 missing are tier-4 coins not on Hyperliquid in the synthetic data);
+- coverage 258/264 (the 6 missing are tier-4 coins not on Hyperliquid in the synthetic data);
 - `ledger: OK`;
 - the brief is accepted and the allocation report is rejected;
 - `verify-ledger` prints `"ok": true`.

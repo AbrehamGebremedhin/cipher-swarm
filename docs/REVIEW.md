@@ -95,3 +95,32 @@ Confidence tags: [Certain] = documented or tested, [Likely] = strong inference, 
 Found and fixed while doing this: the stress-test sum depended on the order of the weights (a JSON round trip
 reorders them), which the eval reported as one leaked risk cell on an honest run. Fixed with `math.fsum` in
 sorted order and pinned by a test case found by search.
+
+## Addendum: integrity gaps (2026-10-23)
+
+A second review found five gaps; each now has a regression test in `tests/test_integrity.py`.
+
+| # | Gap | Status |
+|---|---|---|
+| 1 | `Scoreboard.record_run` compared the committed digest with the report's own `digest` field, never with its content | **fixed**: the digest is recomputed from the report (minus `digest`) and a mismatch or missing digest is refused, ledger or not |
+| 2 | Live and cutoff views disagreed on predicted funding (stamped at the export moment, after the floored `as_of`) | **fixed**: one availability rule (`ts + KNOWN_AFTER <= as_of`) for every view; export-time observations are stamped at `as_of`, real time in meta `predicted_observed_at`. **limit**: those estimates can include a few minutes of premium samples past `as_of` |
+| 3 | Live snapshot id hashed row counts, not content | **fixed**: id = hash of provenance plus every data table's rows; existing snapshots keep their stored ids |
+| 4 | A sparse window (2 of 168 candles) resolved a forecast | **fixed**: a label needs a complete window with the right endpoints; otherwise retry (last rows missing, within 72h of the horizon) or censored (stored as unresolvable) |
+| 5 | `liq_touch_7d` is a candle-high touch against a level fixed at t0, not a liquidation | **limit**: kept as a barrier-touch target, now named so in its docstring and question text. [Likely] Hyperliquid liquidates on mark price, account equity and margin mode (not checked against Hyperliquid's documentation here) |
+
+### Open: margin-breach target
+
+**TODO (margin-breach)**: a separate margin-breach question type that resolves on the mark-price path,
+funding-adjusted equity and the venue's maintenance-margin schedule, scored on its own scoreboard rows and
+never merged with `liq_touch_7d`. Not built. It needs mark-price history, which the snapshot does not hold
+yet (the Swarm 2.0 collector would be the place to start archiving it). See `forecasting.liq_touch_7d`.
+
+### Forward-test restart and frozen files (2026-10-24)
+
+`Scoreboard.record_run` did not recompute the forecast digest from 2026-10-22 until this fix merged
+(gap 1). The daily Hyperliquid forward test therefore restarts on the merge date. Scores recorded before it
+are a separate pre-fix window and must not be pooled with the restarted test. The merge commit and date are
+in the git history of `main`.
+
+Frozen until the restarted 14-day test ends (changes go on a branch and merge afterwards):
+`cipher_swarm/forecasting.py`, `cipher_swarm/scoreboard.py`, `cipher_swarm/snapshot.py`.

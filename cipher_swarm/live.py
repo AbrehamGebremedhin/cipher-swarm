@@ -12,6 +12,15 @@ Public endpoints only, no API keys:
                                              so for longer history poll and keep your own copy
   Hyperliquid POST /info {"type":"fundingHistory","coin":..,"startTime":..}  hourly funding
 
+Availability: the snapshot's as_of is the export moment floored to the hour, and every row is visible
+only once ts + KNOWN_AFTER <= as_of (snapshot.py), in the live view and in cutoff views alike. Closed
+bars and settled funding already satisfy that. The "now only" observations (Binance premiumIndex and
+Hyperliquid predictedFundings) are made during the export, after as_of; they are stamped at as_of, the
+hour the export belongs to, so the live view and a replay at as_of both see them. Their real observation
+time (the latest one) is kept in meta `predicted_observed_at`. This trades exactness for keeping the
+feature: an estimate may include premium samples from as_of up to its observation, i.e. the start
+minute plus however long the export has run (minutes for the 00:05 UTC daily run).
+
 Known gaps to check on first run: Hyperliquid coin names differ for some assets
 (e.g. kPEPE vs 1000PEPEUSDT) -> HL_COIN_OVERRIDES; a symbol missing on Hyperliquid is fine
 (xvenue becomes a missing cell, the brief is marked degraded).
@@ -32,7 +41,7 @@ import urllib.parse
 import urllib.request
 from typing import Callable, Optional
 
-from .snapshot import SCHEMA, trading_symbols, universe_digest
+from .snapshot import SCHEMA, content_digest, trading_symbols, universe_digest
 
 BINANCE = "https://fapi.binance.com"
 HYPERLIQUID = "https://api.hyperliquid.xyz/info"
@@ -313,12 +322,15 @@ def export_snapshot(path: str, universe: dict, hours: int = 1440, fetch: Fetch =
         hl_pred = {} if historical else parse_hl_predicted(fetch(HYPERLIQUID, {"type": "predictedFundings"}), now_ms)
     except Exception:  # optional data: a failure here must not lose the export
         hl_pred = {}
+    observed = []
     for sym in trading_symbols(universe):
         d = (fetch_hyperliquid_symbol(sym, hours, now_ms, fetch, pause) if source == "hyperliquid"
              else fetch_symbol(sym, hours, now_ms, fetch, pause, historical))
         coin = HL_COIN_OVERRIDES.get(sym, sym.removesuffix("USDT"))
         if coin in hl_pred:
             d["predicted"] = d["predicted"] + [hl_pred[coin]]
+        observed += [r[0] for r in d["predicted"]]
+        d["predicted"] = [(int(as_of), *r[1:]) for r in d["predicted"]]  # availability rule: see the module docstring
         db.executemany("INSERT INTO taker VALUES (?,?,?,?)", [(sym, *r) for r in d["taker"]])
         db.executemany("INSERT INTO predicted_funding VALUES (?,?,?,?,?,?)", [(sym, *r) for r in d["predicted"]])
         db.executemany("INSERT INTO candles VALUES (?,?,?,?,?,?,?)", [(sym, *c) for c in d["candles"]])
@@ -328,11 +340,12 @@ def export_snapshot(path: str, universe: dict, hours: int = 1440, fetch: Fetch =
         db.executemany("INSERT INTO funding_hl VALUES (?,?,?)", [(sym, *r) for r in d["funding_hl"]])
         counts[sym] = {k: len(v) for k, v in d.items()}
     blob = json.dumps(counts, sort_keys=True)
-    sid = hashlib.sha256(f"{source}:{as_of}:{universe_digest(universe)}:{blob}".encode()).hexdigest()[:12]
+    # content plus provenance; snapshots exported before this keep the id stored in their meta table
+    sid = hashlib.sha256(f"{source}:{as_of}:{universe_digest(universe)}:{content_digest(db)}".encode()).hexdigest()[:12]
     db.executemany("INSERT INTO meta VALUES (?,?)", [
         ("snapshot_id", sid), ("as_of", str(as_of)), ("source", source), ("hours", str(hours)),
         ("counts", blob), ("venue", "Hyperliquid" if source == "hyperliquid" else "Binance"),
-    ] + ([("unavailable_topics", json.dumps({"oi_check": "no OI history on this venue",
+    ] + ([("predicted_observed_at", str(max(observed)))] if observed else []) + ([("unavailable_topics", json.dumps({"oi_check": "no OI history on this venue",
                                            "flow": "no taker flow history on this venue",
                                            "xvenue": "no Binance comparison data on this venue"}))]
          if source == "hyperliquid" else []) + ([("historical", "1")] if historical else []))

@@ -11,7 +11,7 @@ import unittest
 from cipher_swarm import forecasting as F
 from cipher_swarm import quant as q
 from cipher_swarm import walkforward as W
-from cipher_swarm.scoreboard import Scoreboard
+from cipher_swarm.scoreboard import Scoreboard, report_digest
 from cipher_swarm.snapshot import DEFAULT_UNIVERSE, Snapshot, build_snapshot, trading_symbols
 
 AS_OF = 1_800_000_000.0
@@ -140,8 +140,7 @@ class TestScoreboard(Base):
                          weights=[1, 1], p_final=f["p_quant"], routed_to_ai=True)
                 fs.append(f)
         d = {"run_id": "t", "forecasts": fs}
-        import hashlib
-        d["digest"] = hashlib.sha256(json.dumps(d, sort_keys=True).encode()).hexdigest()
+        d["digest"] = report_digest(d)
         return d
 
     def test_refuses_uncommitted_or_mismatched_reports(self):

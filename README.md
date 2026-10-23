@@ -22,7 +22,7 @@ python -m cipher_swarm gate --brief brief.json                      # what the r
 python -m cipher_swarm replay --db swarm.db --run-id <id> --snapshot snap.db
 python -m cipher_swarm kill --db swarm.db --run-id <id>             # kill switch
 python -m cipher_swarm eval --workers 1,4 --profiles clean,faulty
-python -W ignore -m unittest discover -s tests                      # 237 tests, about 7 min on Linux or WSL
+python -W ignore -m unittest discover -s tests                      # 295 tests, about 6 min on Linux or WSL
 python -m cipher_swarm preflight [--llm deepseek] [--ledger hedera:testnet]   # check keys, network, model names
 python -m cipher_swarm snapshot --source live --as-of 2026-05-08 --hours 4488 --out hist.db   # historical window (no OI, taker flow or predicted funding)
 python -m cipher_swarm calibration --scores scores.db   # forecaster vs the causal base rate, paired block bootstrap, buckets

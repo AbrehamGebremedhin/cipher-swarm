@@ -9,6 +9,12 @@ read-only SQLite snapshot. That gives three properties Cipher v2 needs:
 `build_snapshot` generates *synthetic* data for tests and the eval. To use real
 data, write an exporter that fills the same three tables (meta, candles,
 funding) from your Timescale/Binance fetch; nothing else changes.
+
+Availability rule (one rule for every view): a row of table T stamped ts is visible in a view at
+as_of if and only if ts + KNOWN_AFTER[T] <= as_of. A cutoff view uses as_of = cutoff; the full ("live")
+view uses as_of = the snapshot's own as_of and applies the same filter, so a live run and a replay at
+the same as_of see exactly the same rows. Exporters must therefore stamp each row no later than the
+moment it counts as known; see live.export_snapshot for observations made during the export.
 """
 from __future__ import annotations
 
@@ -61,6 +67,21 @@ CREATE TABLE predicted_funding(symbol TEXT, ts INTEGER, venue TEXT, rate REAL, i
                                PRIMARY KEY(symbol, ts, venue));
 CREATE TABLE taker(symbol TEXT, ts INTEGER, buy_vol REAL, sell_vol REAL, PRIMARY KEY(symbol, ts));
 """
+DATA_TABLES = {"candles": "symbol, ts", "funding": "symbol, ts", "funding_hl": "symbol, ts", "premium": "symbol, ts",
+               "oi": "symbol, ts", "predicted_funding": "symbol, ts, venue", "taker": "symbol, ts"}  # -> primary key
+
+
+def content_digest(db: sqlite3.Connection) -> str:
+    """sha256 over every data table's rows in primary-key order, as canonical JSON (REAL affinity already
+    stores ints as floats, so equal data always hashes equal). meta is excluded: it holds the id itself."""
+    h = hashlib.sha256()
+    for table, key in sorted(DATA_TABLES.items()):
+        h.update(f"\x00{table}\x00".encode())
+        for row in db.execute(f"SELECT * FROM {table} ORDER BY {key}"):
+            h.update(json.dumps(list(row), separators=(",", ":")).encode() + b"\n")
+    return h.hexdigest()
+
+
 # candles: hourly OHLCV, ts = bar open time (s). funding: Binance 8h rate. funding_hl: Hyperliquid
 # hourly rate (absent = not listed). premium: hourly perp premium over index (fraction).
 # oi: hourly open interest at bar end and contracts traded during the bar.
@@ -190,7 +211,7 @@ class Snapshot:
     """Read-only view. Opened with mode=ro; writes raise sqlite3.OperationalError.
 
     cutoff (epoch seconds) gives a point-in-time view: every query only returns rows that were
-    knowable at that moment. That is what lets the swarm forecast "as of" a past date and be scored
+    knowable at that moment. Without a cutoff the same rule applies at the snapshot's own as_of. That is what lets the swarm forecast "as of" a past date and be scored
     on what happened next without lookahead. The id changes with the cutoff, so citations differ."""
 
     def __init__(self, path: str, cutoff: Optional[float] = None):
@@ -214,11 +235,9 @@ class Snapshot:
     def _last(self, table: str, cols: str, symbol: str, n: int) -> list[tuple]:
         if table not in self.tables:
             return []
-        q, p = f"SELECT {cols} FROM {table} WHERE symbol=?", [symbol]
-        if self.cutoff is not None:
-            q += " AND ts<=?"
-            p.append(self.cutoff - KNOWN_AFTER[table])
-        rows = self._db.execute(q + " ORDER BY ts DESC LIMIT ?", p + [n]).fetchall()
+        # the availability rule (module docstring): the same filter with or without a cutoff
+        q = f"SELECT {cols} FROM {table} WHERE symbol=? AND ts<=? ORDER BY ts DESC LIMIT ?"
+        rows = self._db.execute(q, (symbol, self.as_of - KNOWN_AFTER[table], n)).fetchall()
         return rows[::-1]
 
     def window(self, table: str, cols: str, symbol: str, start: float, end: float) -> list[tuple]:

@@ -12,7 +12,6 @@ the scoreboard refuses to record a report that does not match its committed dige
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 
@@ -127,7 +126,8 @@ def forecast_report(claim, ctx):
     doc = {"schema_version": 1, "authority": "research_only", "run_id": claim.run_id, "snapshot_id": ctx.snap.id,
            "as_of": ctx.snap.as_of, "venue": ctx.snap.venue, "forecasts": fs, "missing": missing,
            "routing": {"asked_ai": sum(1 for f in fs if f["routed_to_ai"]), "total": len(fs)}}
-    doc["digest"] = hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    from .scoreboard import report_digest
+    doc["digest"] = report_digest(doc)
     return r.Outcome({"report": doc})
 
 
