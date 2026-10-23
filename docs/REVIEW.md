@@ -114,3 +114,13 @@ A second review found five gaps; each now has a regression test in `tests/test_i
 funding-adjusted equity and the venue's maintenance-margin schedule, scored on its own scoreboard rows and
 never merged with `liq_touch_7d`. Not built. It needs mark-price history, which the snapshot does not hold
 yet (the Swarm 2.0 collector would be the place to start archiving it). See `forecasting.liq_touch_7d`.
+
+### Forward-test restart and frozen files (2026-10-24)
+
+`Scoreboard.record_run` did not recompute the forecast digest from 2026-10-22 until this fix merged
+(gap 1). The daily Hyperliquid forward test therefore restarts on the merge date. Scores recorded before it
+are a separate pre-fix window and must not be pooled with the restarted test. The merge commit and date are
+in the git history of `main`.
+
+Frozen until the restarted 14-day test ends (changes go on a branch and merge afterwards):
+`cipher_swarm/forecasting.py`, `cipher_swarm/scoreboard.py`, `cipher_swarm/snapshot.py`.
