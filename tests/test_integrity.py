@@ -159,5 +159,122 @@ class TestGap3SnapshotIdHashesContent(unittest.TestCase):
                 snap.close()
 
 
+class TestGap4SparseWindowsDoNotResolve(unittest.TestCase):
+    """A forecast gets a label only from a complete window with the right endpoints."""
+    AS_OF = 1_800_000_000.0
+    H = 3600
+
+    def setUp(self):
+        from cipher_swarm.snapshot import build_snapshot
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.dir.name, "s.db")
+        build_snapshot(self.path, {"trading": {"t": ["BTCUSDT"]}}, hours=500, as_of=self.AS_OF)
+
+    def tearDown(self):
+        import gc
+        gc.collect()
+        self.dir.cleanup()
+
+    def forecast(self, qtype, t0, **params):
+        from cipher_swarm import forecasting as F
+        return {"qid": f"BTCUSDT:{qtype}", "symbol": "BTCUSDT", "qtype": qtype, "t0": t0,
+                "horizon_h": F.QTYPES[qtype]["horizon_h"], "params": params, "p_final": 0.5,
+                "members": [{"agent": "quant", "p": 0.5}]}
+
+    def keep_only(self, table, t0, end, keep):
+        """Delete the table's rows inside the forecast window (t0, end] except the bar open times in `keep`."""
+        import sqlite3
+        from cipher_swarm.snapshot import KNOWN_AFTER
+        lag = KNOWN_AFTER[table]
+        db = sqlite3.connect(self.path)
+        keep_sql = f" AND ts NOT IN ({','.join('?' * len(keep))})" if keep else ""
+        db.execute(f"DELETE FROM {table} WHERE ts>? AND ts<=?{keep_sql}", (t0 - lag, end - lag, *keep))
+        db.commit()
+        db.close()
+
+    def resolve(self, f):
+        from cipher_swarm import forecasting as F
+        from cipher_swarm.snapshot import Snapshot
+        snap = Snapshot(self.path)
+        try:
+            return F.resolve(snap, f)
+        finally:
+            snap.close()
+
+    def test_168h_window_with_two_candles_gets_no_label(self):
+        t0 = self.AS_OF - 300 * self.H
+        end = t0 + 168 * self.H
+        self.keep_only("candles", t0, end, [int(t0 + 80 * self.H), int(end - self.H)])  # 2 of 168 bars
+        for qt, prm in (("up_7d", {"close_t0": 1.0}), ("liq_touch_7d", {"level": 1e12})):
+            with self.subTest(qtype=qt):
+                out = self.resolve(self.forecast(qt, t0, **prm))
+                self.assertNotIn("y", out)
+                self.assertTrue(out.get("censored"))
+                self.assertIn("unresolvable", out)
+
+    def test_missing_last_bar_is_retried_then_censored(self):
+        from cipher_swarm import forecasting as F
+        for back_h, expect in ((200, "retry"), (300, "censored")):  # end is 32h vs 132h before as_of
+            with self.subTest(back_h=back_h):
+                t0 = self.AS_OF - back_h * self.H
+                end = t0 + 168 * self.H
+                import sqlite3
+                db = sqlite3.connect(self.path)
+                db.execute("DELETE FROM candles WHERE ts=?", (int(end - self.H),))  # the bar closing at the horizon
+                db.commit()
+                db.close()
+                out = self.resolve(self.forecast("up_7d", t0, close_t0=1.0))
+                self.assertNotIn("y", out)
+                if expect == "retry":
+                    self.assertIn("retry", out)
+                    self.assertNotIn("unresolvable", out)
+                else:
+                    self.assertTrue(out.get("censored"))
+        self.assertTrue(32 < F.RESOLVE_GRACE_H < 132)  # the two cases straddle the grace period
+
+    def test_sparse_vol_and_funding_windows_get_no_label(self):
+        t0 = self.AS_OF - 300 * self.H
+        self.keep_only("candles", t0 - self.H, t0 + 24 * self.H, [int(t0 + k * self.H) for k in range(19)] + [int(t0 + 23 * self.H)])
+        out = self.resolve(self.forecast("vol_up_24h", t0, ref_vol_pct=50.0))  # 20 closes used to be enough
+        self.assertNotIn("y", out)
+        self.keep_only("funding", t0, t0 + 72 * self.H, [int(t0 + 71 * self.H)])  # 1 of 9 settlements
+        out = self.resolve(self.forecast("fund_hi", t0, interval_h=8.0, thr_apr_pct=10.0))
+        self.assertNotIn("y", out)
+        self.assertTrue(out.get("censored"))
+
+    def test_complete_windows_still_resolve(self):
+        t0 = self.AS_OF - 300 * self.H
+        for qt, prm in (("up_7d", {"close_t0": 1.0}), ("liq_touch_7d", {"level": 1e12}),
+                        ("vol_up_24h", {"ref_vol_pct": 50.0}), ("fund_hi", {"interval_h": 8.0, "thr_apr_pct": 10.0})):
+            with self.subTest(qtype=qt):
+                self.assertIn("y", self.resolve(self.forecast(qt, t0, **prm)))
+
+    def test_scoreboard_keeps_retryable_rows_open_and_censored_rows_unresolvable(self):
+        import sqlite3
+        from cipher_swarm.snapshot import Snapshot
+        sparse_t0, retry_t0 = self.AS_OF - 300 * self.H, self.AS_OF - 200 * self.H
+        self.keep_only("candles", sparse_t0, sparse_t0 + 168 * self.H, [int(sparse_t0 + 80 * self.H), int(sparse_t0 + 167 * self.H)])
+        db = sqlite3.connect(self.path)
+        db.execute("DELETE FROM candles WHERE ts=?", (int(retry_t0 + 167 * self.H),))
+        db.commit()
+        db.close()
+        doc = {"run_id": "r", "venue": "Binance", "forecasts": [
+            dict(self.forecast("up_7d", sparse_t0, close_t0=1.0), qid="A:up_7d"),
+            dict(self.forecast("up_7d", retry_t0, close_t0=1.0), qid="B:up_7d")]}
+        doc["digest"] = report_digest(doc)
+        board = Scoreboard(os.path.join(self.dir.name, "scores.db"))
+        snap = Snapshot(self.path)
+        try:
+            board.record_run(doc)
+            out = board.resolve_all(snap)
+            self.assertEqual(out, {"resolved": 0, "unresolvable": 1, "retry": 1})
+            rows = dict(board.db.execute("SELECT fid, resolved FROM forecasts"))
+            self.assertEqual(rows, {"r|A:up_7d": -1, "r|B:up_7d": 0})
+            self.assertEqual(board.report()["counts"], {"open": 1, "unresolvable": 1})
+        finally:
+            snap.close()
+            board.close()
+
+
 if __name__ == "__main__":
     unittest.main()

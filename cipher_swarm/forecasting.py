@@ -177,28 +177,65 @@ def quant_forecast(snap: Snapshot, sym: str, qtype: str, rm_offset: float = 0.0,
 
 
 # ---------------------------------------------------------------- resolution
+RESOLVE_GRACE_H = 72  # how long past the horizon a window whose last rows are missing is retried before it is censored
+
+
+def _gap(full: Snapshot, end: float, tail_missing: bool, why: str) -> dict:
+    """No label. Rows missing at the end of the window may still arrive in a later snapshot: retry until the
+    grace period has passed. Rows missing anywhere else will not: censored (stored as unresolvable)."""
+    if tail_missing and full.as_of - end < RESOLVE_GRACE_H * H:
+        return {"retry": why}
+    return {"unresolvable": why, "censored": True}
+
+
+def _bar_gap(full: Snapshot, rows: list, start: float, end: float) -> Optional[dict]:
+    """Hourly bars stamped with their open time covering (start, end]: one bar per hour, the first opening at
+    start and the last closing at end. None if complete, else the retry or censored outcome."""
+    first, last = math.ceil(start / H) * H, math.floor(end / H) * H - H
+    need = int((last - first) // H) + 1
+    if rows and rows[0][0] == first and rows[-1][0] == last and len(rows) == need:
+        return None
+    return _gap(full, end, not rows or rows[-1][0] < last, f"{len(rows)} of {need} hourly bars in the window")
+
+
+def _funding_gap(full: Snapshot, rows: list, start: float, end: float, interval_h: float) -> Optional[dict]:
+    """Settlements covering (start, end]: none further than one interval from either end or from each other."""
+    step = interval_h * H
+    if rows and rows[0][0] - start <= step and end - rows[-1][0] < step and \
+            all(b[0] - a[0] <= step for a, b in zip(rows, rows[1:])):
+        return None
+    return _gap(full, end, not rows or end - rows[-1][0] >= step,
+                f"{len(rows)} funding settlements in the window, expected one every {interval_h:g}h")
+
+
 def resolve(full: Snapshot, f: dict) -> Optional[dict]:
-    """Outcome of one forecast from a later (or full) snapshot; None if the horizon has not passed yet."""
+    """Outcome of one forecast from a later (or full) snapshot; None if the horizon has not passed yet.
+
+    A label needs a complete window with the right endpoints. Otherwise the outcome is {"retry": why} (the last
+    rows may still arrive; see RESOLVE_GRACE_H) or {"unresolvable": why, "censored": True}, never a label."""
     t0, end = f["t0"], f["t0"] + f["horizon_h"] * H
     if end > full.as_of:
         return None
     sym, qt, prm = f["symbol"], f["qtype"], f["params"]
     if qt == "fund_hi":
         rows = full.window("funding", "ts, rate", sym, t0, end)
-        if not rows:
-            return {"unresolvable": "no funding rows in the window"}
+        gap = _funding_gap(full, rows, t0, end, prm["interval_h"])
+        if gap:
+            return gap
         apr = statistics.fmean(r for _, r in rows) * (24 * ANN_DAYS / prm["interval_h"]) * 100
         return {"y": int(apr >= prm["thr_apr_pct"]), "realized": {"funding_apr_pct": round(apr, 6), "n": len(rows)}}
     if qt == "up_7d":
         rows = full.window("candles", "ts, c", sym, t0, end)
-        if not rows:
-            return {"unresolvable": "no candles in the window"}
+        gap = _bar_gap(full, rows, t0, end)
+        if gap:
+            return gap
         return {"y": int(rows[-1][1] > prm["close_t0"]), "realized": {"close_end": rows[-1][1]}}
     if qt == "vol_up_24h":
         rows = full.window("candles", "ts, c", sym, t0 - H, end)  # include the bar ending at t0 for the first return
+        gap = _bar_gap(full, rows, t0 - H, end)
+        if gap:
+            return gap
         closes = [c for _, c in rows]
-        if len(closes) < 20:
-            return {"unresolvable": "not enough candles"}
         rets = q.log_returns(closes)[-24:]
         v24 = sum(x * x for x in rets) * 24 / len(rets)
         vol = math.sqrt(v24 * ANN_DAYS) * 100
@@ -208,8 +245,9 @@ def resolve(full: Snapshot, f: dict) -> Optional[dict]:
         return out
     if qt == "liq_touch_7d":
         rows = full.window("candles", "ts, h", sym, t0, end)
-        if not rows:
-            return {"unresolvable": "no candles in the window"}
+        gap = _bar_gap(full, rows, t0, end)
+        if gap:
+            return gap
         hi = max(h for _, h in rows)
         return {"y": int(hi >= prm["level"]), "realized": {"max_high": hi}}
     raise ValueError(qt)

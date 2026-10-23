@@ -149,11 +149,16 @@ class Scoreboard:
         return [{"fid": r[0], **json.loads(r[1])} for r in rows]
 
     def resolve_all(self, full_snapshot) -> dict:
+        """Score every due forecast. Censored ones are stored as unresolvable (resolved=-1); retryable ones stay
+        open for the next snapshot and are counted under "retry", a key present only when some were retried."""
         self.ensure_venue(full_snapshot.venue)
-        done = unresolvable = 0
+        done = unresolvable = retry = 0
         for f in self.due(full_snapshot.as_of):
             out = F.resolve(full_snapshot, f)
             if out is None:
+                continue
+            if "retry" in out:
+                retry += 1
                 continue
             if "unresolvable" in out:
                 self.db.execute("UPDATE forecasts SET resolved=-1, outcome=?, resolved_at=? WHERE fid=?",
@@ -173,7 +178,7 @@ class Scoreboard:
                 self.add_stat("interval:vol24", "covered", out["covered"])
                 self._rm_update("vol24", out["covered"], f["interval"]["nominal"])
             done += 1
-        return {"resolved": done, "unresolvable": unresolvable}
+        return {"resolved": done, "unresolvable": unresolvable, **({"retry": retry} if retry else {})}
 
     def report(self) -> dict:
         out = {"agents": {}, "by_qtype": {}, "coverage": None, "counts": {}}
