@@ -63,5 +63,57 @@ class TestGap1ReportDigestRecomputed(unittest.TestCase):
         self.assertEqual(self.count(), 1)
 
 
+class TestGap2LiveAndCutoffViewsAgree(unittest.TestCase):
+    """A live view and a cutoff view at the same as_of must see exactly the same rows."""
+
+    ACCESSORS = ("candles", "funding", "funding_hl", "premium", "oi", "predicted_funding", "taker")
+
+    def export(self, d):
+        from test_live import NOW, UNIVERSE, FakeAPI
+        from cipher_swarm import live
+        p = os.path.join(d, "live.db")
+        live.export_snapshot(p, UNIVERSE, hours=300, fetch=FakeAPI(400), now_ms=NOW, pause=0)
+        return p, ["BTCUSDT", "ETHUSDT", "SUIUSDT"]
+
+    def assert_same_rows(self, p, syms):
+        from cipher_swarm.snapshot import Snapshot
+        live_view = Snapshot(p)
+        cut_view = Snapshot(p, cutoff=live_view.as_of)
+        try:
+            for name in self.ACCESSORS:
+                for s in syms:
+                    with self.subTest(table=name, symbol=s):
+                        self.assertEqual(getattr(live_view, name)(s, 10**6), getattr(cut_view, name)(s, 10**6))
+        finally:
+            live_view.close()
+            cut_view.close()
+
+    def test_live_export_is_seen_the_same_by_both_views(self):
+        with tempfile.TemporaryDirectory() as d:
+            p, syms = self.export(d)
+            self.assert_same_rows(p, syms)
+            from cipher_swarm.snapshot import Snapshot
+            snap = Snapshot(p)
+            try:  # the export-time observation is kept, not lost
+                self.assertEqual(sorted(r[1] for r in snap.predicted_funding("BTCUSDT", 10)), ["binance", "hyperliquid"])
+                self.assertTrue(all(r[0] == snap.as_of for r in snap.predicted_funding("BTCUSDT", 10)))
+                from test_live import NOW
+                self.assertEqual(snap.meta["predicted_observed_at"], str(NOW // 1000))  # the real time is kept
+            finally:
+                snap.close()
+
+    def test_rows_stamped_after_as_of_are_hidden_from_both_views(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as d:
+            p, syms = self.export(d)
+            db = sqlite3.connect(p)
+            as_of = int(float(dict(db.execute("SELECT k, v FROM meta"))["as_of"]))
+            db.execute("INSERT INTO taker VALUES ('BTCUSDT', ?, 1, 1)", (as_of,))  # a still-forming bar
+            db.execute("INSERT INTO funding VALUES ('BTCUSDT', ?, 0.5)", (as_of + 600,))
+            db.commit()
+            db.close()
+            self.assert_same_rows(p, syms)
+
+
 if __name__ == "__main__":
     unittest.main()
