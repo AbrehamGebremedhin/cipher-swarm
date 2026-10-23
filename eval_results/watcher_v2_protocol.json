@@ -26,7 +26,9 @@
     "outcome": {
       "name": "rv24_spike",
       "definition": "sqrt(mean of squared hourly log returns over bars i+1..i+24 / mean of squared hourly log returns over the 168 returns ending at bar i) > 1.5, and the trailing mean is > 0",
-      "horizon_h": 24, "ref_h": 168, "mult": 1.5
+      "horizon_h": 24,
+      "ref_h": 168,
+      "mult": 1.5
     },
     "features": {
       "ret1h_z": "|ln(c_i / c_(i-1))| / sqrt(var168 * 1), var168 = mean squared log return of the 168 returns ending at bar i-1",
@@ -49,10 +51,43 @@
   "trigger_rules": {
     "combine": "a trigger fires when ANY enabled family fires",
     "families": {
-      "ret1h_z": {"kind": "abs_return_z", "grid": [null, 6, 8, 10, 12]},
-      "ret4h_z": {"kind": "abs_return_z", "grid": [null, 6, 8, 10, 12]},
-      "volume_x": {"kind": "volume_ratio", "grid": [null, 20, 40, 80]},
-      "premium_jump": {"kind": "premium_abs_change", "grid": [null, 0.002, 0.004]}
+      "ret1h_z": {
+        "kind": "abs_return_z",
+        "grid": [
+          null,
+          6,
+          8,
+          10,
+          12
+        ]
+      },
+      "ret4h_z": {
+        "kind": "abs_return_z",
+        "grid": [
+          null,
+          6,
+          8,
+          10,
+          12
+        ]
+      },
+      "volume_x": {
+        "kind": "volume_ratio",
+        "grid": [
+          null,
+          20,
+          40,
+          80
+        ]
+      },
+      "premium_jump": {
+        "kind": "premium_abs_change",
+        "grid": [
+          null,
+          0.002,
+          0.004
+        ]
+      }
     },
     "grid_points": 299,
     "grid_points_note": "5 * 5 * 4 * 3 combinations minus the all-off one; null = family off. The grid is searched on the tuning half only and counts as 299 comparisons in the trial log.",
@@ -62,8 +97,8 @@
   },
   "baseline": {
     "name": "rate-matched volatility persistence",
-    "rule": "fire when rv24_pct >= theta, the same theta for every symbol (top X% of that symbol's own trailing rv24 distribution, X = 1 - theta)",
-    "matching": "theta is chosen on the half being scored so that the number of KEPT triggers (after the same cooldown and cap) matches v2's kept count: take the smallest theta (over the distinct rv24_pct values, scanning from the top) whose kept count >= v2's, compare with the previous distinct value, and pick the closer count, ties to the rarer theta",
+    "rule": "fire on the top k rows of the half ranked by rv24_pct descending (ties: raw rv24 descending, then t ascending, then symbol), equivalently the top X% of each symbol's own trailing rv24 distribution with the same cut for every symbol, X = k / number of rows",
+    "matching": "k is chosen on the half being scored so that the number of KEPT triggers (after the same cooldown and cap) matches v2's kept count: take the smallest k whose kept count >= v2's, compare with k - 1, and pick the closer count, ties to the smaller k",
     "tolerance": "matched when |baseline kept - v2 kept| <= max(3, ceil(0.05 * v2 kept)); reported either way",
     "cooldown_h": 6,
     "daily_cap": 12
@@ -103,5 +138,18 @@
     "order": "the runner reads this file before computing any row or result, records its sha256 and git commit in the report, and refuses to run if the file is not committed",
     "tune": "writes cipher_swarm/watch_rules_v2.json once (it refuses to overwrite it), from tuning-half rows only",
     "evaluate": "refuses unless the rules file is committed and records this protocol's sha256, and refuses if any eval_results/watcher_v2_2*.json report already exists (one evaluation only)"
+  },
+  "amendments": [
+    {
+      "date": "2026-10-23",
+      "made_before": "any run of the trial on the real snapshot, any tuning, any evaluation",
+      "found_by": "unit tests on synthetic data",
+      "reason": "rv24_pct has large tie groups at the top (every new 720-hour maximum scores exactly 1.0), so a threshold over distinct values can overshoot a small v2 count and the baseline cannot be rate-matched",
+      "change": "baseline.rule and baseline.matching: strict ranking with a deterministic tie-break, matching over k instead of over distinct theta",
+      "unchanged": "everything else, including the grid, split, metric, bootstrap and pass rule"
+    }
+  ],
+  "features_added": {
+    "rv24": "the raw rv24 value, used only as the tie-break key"
   }
 }
