@@ -115,5 +115,49 @@ class TestGap2LiveAndCutoffViewsAgree(unittest.TestCase):
             self.assert_same_rows(p, syms)
 
 
+class TestGap3SnapshotIdHashesContent(unittest.TestCase):
+    def export(self, d, name, api):
+        from test_live import NOW, UNIVERSE
+        from cipher_swarm import live
+        p = os.path.join(d, name)
+        return p, live.export_snapshot(p, UNIVERSE, hours=300, fetch=api, now_ms=NOW, pause=0)
+
+    def test_same_counts_different_prices_get_different_ids(self):
+        from test_live import FakeAPI
+
+        class OnePriceOff(FakeAPI):
+            def _bars(self, sym):
+                bars = super()._bars(sym)
+                if sym == "BTCUSDT":
+                    bars[-5][4] = str(float(bars[-5][4]) * 1.01)
+                return bars
+
+        with tempfile.TemporaryDirectory() as d:
+            pa, a = self.export(d, "a.db", FakeAPI(400))
+            pb, b = self.export(d, "b.db", OnePriceOff(400))
+            _, a2 = self.export(d, "a2.db", FakeAPI(400))
+            import sqlite3
+            counts = [dict(sqlite3.connect(p).execute("SELECT k, v FROM meta"))["counts"] for p in (pa, pb)]
+            self.assertEqual(counts[0], counts[1])  # the old id could not tell these apart
+            self.assertNotEqual(a, b)
+            self.assertEqual(a, a2)  # deterministic
+
+    def test_existing_snapshot_keeps_its_stored_id(self):
+        import sqlite3
+        from test_live import FakeAPI
+        from cipher_swarm.snapshot import Snapshot
+        with tempfile.TemporaryDirectory() as d:
+            p, _ = self.export(d, "old.db", FakeAPI(400))
+            db = sqlite3.connect(p)
+            db.execute("UPDATE meta SET v='0123456789ab' WHERE k='snapshot_id'")  # an id made by the old exporter
+            db.commit()
+            db.close()
+            snap = Snapshot(p)
+            try:
+                self.assertEqual(snap.id, "0123456789ab")
+            finally:
+                snap.close()
+
+
 if __name__ == "__main__":
     unittest.main()

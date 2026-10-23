@@ -41,7 +41,7 @@ import urllib.parse
 import urllib.request
 from typing import Callable, Optional
 
-from .snapshot import SCHEMA, trading_symbols, universe_digest
+from .snapshot import SCHEMA, content_digest, trading_symbols, universe_digest
 
 BINANCE = "https://fapi.binance.com"
 HYPERLIQUID = "https://api.hyperliquid.xyz/info"
@@ -340,7 +340,8 @@ def export_snapshot(path: str, universe: dict, hours: int = 1440, fetch: Fetch =
         db.executemany("INSERT INTO funding_hl VALUES (?,?,?)", [(sym, *r) for r in d["funding_hl"]])
         counts[sym] = {k: len(v) for k, v in d.items()}
     blob = json.dumps(counts, sort_keys=True)
-    sid = hashlib.sha256(f"{source}:{as_of}:{universe_digest(universe)}:{blob}".encode()).hexdigest()[:12]
+    # content plus provenance; snapshots exported before this keep the id stored in their meta table
+    sid = hashlib.sha256(f"{source}:{as_of}:{universe_digest(universe)}:{content_digest(db)}".encode()).hexdigest()[:12]
     db.executemany("INSERT INTO meta VALUES (?,?)", [
         ("snapshot_id", sid), ("as_of", str(as_of)), ("source", source), ("hours", str(hours)),
         ("counts", blob), ("venue", "Hyperliquid" if source == "hyperliquid" else "Binance"),

@@ -67,6 +67,21 @@ CREATE TABLE predicted_funding(symbol TEXT, ts INTEGER, venue TEXT, rate REAL, i
                                PRIMARY KEY(symbol, ts, venue));
 CREATE TABLE taker(symbol TEXT, ts INTEGER, buy_vol REAL, sell_vol REAL, PRIMARY KEY(symbol, ts));
 """
+DATA_TABLES = {"candles": "symbol, ts", "funding": "symbol, ts", "funding_hl": "symbol, ts", "premium": "symbol, ts",
+               "oi": "symbol, ts", "predicted_funding": "symbol, ts, venue", "taker": "symbol, ts"}  # -> primary key
+
+
+def content_digest(db: sqlite3.Connection) -> str:
+    """sha256 over every data table's rows in primary-key order, as canonical JSON (REAL affinity already
+    stores ints as floats, so equal data always hashes equal). meta is excluded: it holds the id itself."""
+    h = hashlib.sha256()
+    for table, key in sorted(DATA_TABLES.items()):
+        h.update(f"\x00{table}\x00".encode())
+        for row in db.execute(f"SELECT * FROM {table} ORDER BY {key}"):
+            h.update(json.dumps(list(row), separators=(",", ":")).encode() + b"\n")
+    return h.hexdigest()
+
+
 # candles: hourly OHLCV, ts = bar open time (s). funding: Binance 8h rate. funding_hl: Hyperliquid
 # hourly rate (absent = not listed). premium: hourly perp premium over index (fraction).
 # oi: hourly open interest at bar end and contracts traded during the bar.
