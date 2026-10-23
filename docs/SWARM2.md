@@ -131,3 +131,23 @@ These are rules v1 on a Hyperliquid snapshot: 4900 hourly bars for each of the 2
 The lift is real but modest, and the rules fire far too often to be a rare-event trigger, mostly because of
 `volume_x5`. Per the protocol, rules v1 are not tuned on this result. Any new thresholds become version 2,
 a new trial that is logged as one. Whether to run that trial is a gate-1 decision for the owner.
+
+## Rules v2 trial (experiment 1, trial 2), 2026-10-23: FAIL at tuning, experiment 1 stops
+
+Pre-registered in `eval_results/watcher_v2_protocol.json` (committed before any v2 code), run once with
+`watch-v2 tune` and `watch-v2 evaluate`. The report is `eval_results/watcher_v2_2026-10-23.json`.
+
+- **Result:** no grid point of the 299 met both the 15% firing cap and the 30-trigger minimum on the tuning
+  half (54,816 rows, 96 days), so v2 was never compared with the rate-matched baseline. The evaluation half
+  was not read. Per the protocol there is no re-tuning and no v3.
+- **How close:** the best point under the cap kept 28 triggers (13.5% of days); the sparsest point with 30
+  kept 15.6% of days. These are counts only, with no outcome labels, from the tuning half. The 30-trigger
+  floor is my own pre-declared number, so this is a near miss on a design choice, not evidence about whether
+  volume or return shocks lead volatility spikes.
+- **Amendment:** one, before any run on real data: ties in the volatility percentile are broken by raw rv24
+  (found by unit tests on synthetic data). It is recorded inside the protocol file.
+- **A new trial** with a different floor or grid would be trial 3 and needs its own protocol committed first.
+  That is a decision for the owner, not something to do quietly.
+- **One regenerated report:** the first run's report mislabeled two diagnostic fields (first and last grid
+  point shown as "loosest" and "strictest"). The label fix was committed, the uncommitted report was deleted
+  and regenerated. It held no evaluation-half result, and the verdict is unchanged.

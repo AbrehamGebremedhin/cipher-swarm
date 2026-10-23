@@ -1,0 +1,69 @@
+{
+  "verdict": "FAIL: no grid point met the firing cap (15% of days) and the minimum trigger count on the tuning half, so v2 was not evaluated. Experiment 1 stops; no v3.",
+  "protocol": {
+    "file": "watcher_v2_protocol.json",
+    "sha256": "fe6947009c27a9e4ace9b40c0ffc745a852c006547722f3bb2ca989c43e2b3f8",
+    "commit": "9b0de8e067b52692982b08f4fe5b92d96e377a0d"
+  },
+  "rules": {
+    "file": "watch_rules_v2.json",
+    "sha256": "dc85f0364a54e394e911213cc0cfe1c2385835c367ec77d8f63c9e8220fe3b62",
+    "commit": "cabb1c2528729e860e47a70bc22752d5e7764a9f",
+    "version": 2,
+    "selected": null
+  },
+  "trial_log": {
+    "trial": 2,
+    "grid_points_searched": 299,
+    "feasible_on_tuning": 0,
+    "evaluations_of_evaluation_half": 1
+  },
+  "evaluation": null,
+  "diagnostics_tuning_half_counts_only": {
+    "grid_points": 299,
+    "tuning_days": 96,
+    "meet_cap": 132,
+    "meet_min_kept": 147,
+    "meet_both": 0,
+    "most_kept_among_points_meeting_cap": {
+      "thresholds": {
+        "ret1h_z": 8,
+        "ret4h_z": 8,
+        "volume_x": 80,
+        "premium_jump": 0.004
+      },
+      "kept": 28,
+      "fire_day_share": 0.1354
+    },
+    "lowest_fire_day_share_among_points_with_enough_kept": {
+      "thresholds": {
+        "ret1h_z": 8,
+        "ret4h_z": 8,
+        "volume_x": 80,
+        "premium_jump": 0.002
+      },
+      "kept": 30,
+      "fire_day_share": 0.1562
+    },
+    "all_families_on_loosest": {
+      "thresholds": {
+        "ret1h_z": 6,
+        "ret4h_z": 6,
+        "volume_x": 20,
+        "premium_jump": 0.002
+      },
+      "kept": 88,
+      "fire_day_share": 0.5312
+    },
+    "all_families_on_strictest": {
+      "thresholds": {
+        "ret1h_z": 12,
+        "ret4h_z": 12,
+        "volume_x": 80,
+        "premium_jump": 0.004
+      },
+      "kept": 5,
+      "fire_day_share": 0.0521
+    }
+  }
+}
