@@ -355,11 +355,13 @@ def archive_predicted(archive: str, symbols: list[str], as_of: float) -> dict:
 def export_snapshot(path: str, universe: dict, hours: int = 1440, fetch: Fetch = http_fetch,
                     now_ms: Optional[int] = None, pause: float = 0.15, historical: bool = False,
                     source: str = "live", archive: Optional[str] = None, calendar: bool = False,
-                    predicted_from_archive: bool = False) -> str:
+                    predicted_from_archive: bool = False, lead_time_assumption_days: Optional[float] = None) -> str:
     """Fetch every trading symbol and write a snapshot atomically. Training-only symbols are not
     exported: the swarm never researches them. archive: a collector archive to copy log rows from
     (fetched_at <= as_of only). calendar: include the scheduled-event calendar (econ_calendar.py).
-    predicted_from_archive: take the Hyperliquid predicted rate from the archive (module docstring)."""
+    predicted_from_archive: take the Hyperliquid predicted rate from the archive (module docstring).
+    lead_time_assumption_days: with calendar, assume this lead time for scheduled events (econ_calendar.py): labelled
+    in every row, in meta calendar_assumption and in every tool result; date-changed events are excluded."""
     if source not in ("live", "hyperliquid"):
         raise ValueError(f"unknown live source: {source}")
     if predicted_from_archive and not archive:
@@ -409,10 +411,17 @@ def export_snapshot(path: str, universe: dict, hours: int = 1440, fetch: Fetch =
     if archive:
         extra.append(("log_counts", json.dumps(copy_archive(db, archive, trading_symbols(universe), as_of, hours),
                                                sort_keys=True)))
+    if lead_time_assumption_days is not None and not calendar:
+        raise ValueError("lead_time_assumption_days needs calendar=True")
     if calendar:
         from . import econ_calendar
-        db.executemany(f"INSERT INTO calendar VALUES ({','.join('?' * len(econ_calendar.COLUMNS))})", econ_calendar.rows())
-        extra.append(("calendar_digest", econ_calendar.digest()))
+        lead = lead_time_assumption_days
+        db.executemany(f"INSERT INTO calendar VALUES ({','.join('?' * len(econ_calendar.COLUMNS))})",
+                       econ_calendar.rows(lead))
+        extra.append(("calendar_digest", econ_calendar.digest(lead)))
+        if lead is not None:
+            extra.append(("calendar_assumption", f"lead_time_assumption_days={lead:g}"))
+            extra.append(("calendar_excluded_date_changed", json.dumps(econ_calendar.changed_keys())))
     blob = json.dumps(counts, sort_keys=True)
     # content plus provenance; snapshots exported before this keep the id stored in their meta table
     sid = hashlib.sha256(f"{source}:{as_of}:{universe_digest(universe)}:{content_digest(db)}".encode()).hexdigest()[:12]

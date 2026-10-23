@@ -73,7 +73,7 @@ CREATE TABLE log_predicted(id INTEGER PRIMARY KEY, symbol TEXT, event_ts REAL, f
                            interval_h REAL, next_ts INTEGER);
 CREATE TABLE log_no_data(id INTEGER PRIMARY KEY, symbol TEXT, source TEXT, event_ts REAL, fetched_at REAL, reason TEXT);
 CREATE TABLE calendar(id TEXT PRIMARY KEY, kind TEXT, scope TEXT, event_ts INTEGER, precision TEXT, known_since INTEGER,
-                      status TEXT, source TEXT, note TEXT);
+                      status TEXT, source TEXT, note TEXT, assumption TEXT, date_changed INTEGER);
 """
 DATA_TABLES = {"candles": "symbol, ts", "funding": "symbol, ts", "funding_hl": "symbol, ts", "premium": "symbol, ts",
                "oi": "symbol, ts", "predicted_funding": "symbol, ts, venue", "taker": "symbol, ts",

@@ -37,16 +37,30 @@ The calendar is a set of deterministic rows. Each row has a `source`, a `known_s
 
 | Kind | Dates from | Status |
 |---|---|---|
-| `fomc` | Federal Reserve FOMC calendar page, 2026 and 2027. The page gives no time of day, so precision is a whole day. 2027 dates are tentative, per the page | sourced |
-| `cpi` | BLS 2026 release schedule and the BLS CPI release page: 08:30 ET, converted to UTC | sourced |
-| `opex_m`, `opex_q` | Rule: last Friday of the month at 08:00 UTC; quarterly in March, June, September and December. Scope is BTC and ETH | **unsourced**: the Deribit page returned HTTP 403 |
+| `fomc` | Federal Reserve FOMC calendar page, 2026 and 2027. The page gives no time of day, so precision is a whole day. 2027 dates are tentative, per the page. Key `fomc:YYYY-MM` | `sourced` |
+| `cpi` | BLS 2026 release schedule and the BLS CPI release page: 08:30 ET, converted to UTC. Key `cpi:<reference month>` | `sourced` |
+| `opex_m`, `opex_q` | Deribit support page, as a rule: all expiries 08:00 UTC; monthly and quarterly expiries on the last Friday of the month or quarter (quarterly: March, June, September, December). Scope is BTC and ETH | `sourced_by_rule` |
 
+- **Deribit rows are `sourced_by_rule`, not `sourced`.** The Deribit page gives rules, not a date list. This
+  repository computes the dates from the rule, and each row carries the rule text and the page URL. I could not
+  open the page: a direct fetch returned HTTP 403, and the rule text comes from a search-result summary of it
+  (so the statement that the page says "08:00 UTC, last Friday" is [Likely], not read from the page). The
+  BTC/ETH scope is my judgment, not sourced.
 - **known_since:** no page I opened says when its schedule was first published, and archived copies could not
-  be fetched. Every row's `known_since` is therefore its retrieval date (2026-10-23). This is conservative:
-  replays before that date see no calendar rows. To move a row's `known_since` earlier, give it a sourced
-  publication date. Never guess one.
-- **Tools skip unsourced rows** and report how many they skipped. To use the options-expiry rows, check
-  Deribit's contract specifications and set their status to `sourced` with that page as the source.
+  be fetched. A row's `known_since` is therefore the date of the first retrieval at which its current date was
+  seen (`RETRIEVALS` in the module; two retrievals on 2026-10-23, 20:xx and 23:22 UTC, which matched on every
+  date). This is conservative: replays before that date see no calendar rows. To move a row's `known_since`
+  earlier, give it a sourced publication date. Never guess one.
+- **Date changes:** if a later retrieval shows a different date for an event, the event is flagged
+  (`date_changed`) and is known only from the retrieval that showed the new date.
+- **`lead_time_assumption_days` (default none).** A replay that needs these events before the retrieval date can
+  assume a lead time: `known_since` becomes the earlier of the retrieval date and the event time minus N days.
+  Everything built with it is labelled: every calendar row (`assumption`), the snapshot meta
+  (`calendar_assumption`), and the `assumption` and `assumption_note` fields of `calendar_ahead`. Events whose
+  date changed between retrievals are excluded, and their keys are listed in meta
+  `calendar_excluded_date_changed`. It is an assumption about how early the dates were public, not a
+  publication date. CLI: `snapshot --calendar --lead-time-assumption-days 7`.
+- **Tools skip unsourced rows** and report how many they skipped. There are none at the moment.
 - **Not included yet:** token unlocks. They need a sourced unlock schedule, and the plan names none.
 
 ## Snapshot and tools
@@ -72,8 +86,9 @@ Two new tools are registered, and no role or topic is given either of them yet:
   - counts of observations and of no-data rows, with their reasons
   - open-interest change, plus the last funding, premium and predicted funding values
   - the row ids, so a later `events` topic can cite rows that the verifier checks
-- **`calendar_ahead(symbol, hours=168)`:** sourced events that apply to the symbol in the window and were
-  already known at `as_of`.
+- **`calendar_ahead(symbol, hours=168)`:** `sourced` and `sourced_by_rule` events that apply to the symbol in
+  the window and were already known at `as_of`. Each event says whether its basis is a page or a rule. If the
+  snapshot was built with a lead-time assumption, the result says so.
 
 ## Watcher dry-run (`cipher_swarm/watcher.py`, `cipher_swarm/watch_rules.json`)
 

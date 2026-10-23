@@ -62,6 +62,9 @@ def main(argv=None) -> int:
                         "historical snapshot without open interest, taker flow or predicted funding (those only exist for now)")
     p.add_argument("--archive", default=None, help="live sources: copy collector rows with fetched_at <= as_of from this archive")
     p.add_argument("--calendar", action="store_true", help="live sources: include the scheduled-event calendar")
+    p.add_argument("--lead-time-assumption-days", type=float, default=None,
+                   help="with --calendar: ASSUME scheduled events were known this many days ahead (labelled as an "
+                        "assumption everywhere; events whose date changed between retrievals are excluded)")
     p.add_argument("--predicted-from-archive", action="store_true",
                    help="live sources: take Hyperliquid predicted funding from --archive (fetched_at <= as_of), "
                         "falling back to the export-time value")
@@ -210,6 +213,8 @@ def main(argv=None) -> int:
     if a.cmd == "snapshot":
         if a.predicted_from_archive and not a.archive:
             ap.error("--predicted-from-archive needs --archive")
+        if a.lead_time_assumption_days is not None and not a.calendar:
+            ap.error("--lead-time-assumption-days needs --calendar")
         if a.source in ("live", "hyperliquid"):
             from .live import FetchError, export_snapshot
             try:
@@ -217,7 +222,9 @@ def main(argv=None) -> int:
                                       now_ms=None if a.as_of is None else int(a.as_of * 1000), source=a.source,
                                       **({"archive": a.archive} if a.archive else {}),
                                       **({"calendar": True} if a.calendar else {}),
-                                      **({"predicted_from_archive": True} if a.predicted_from_archive else {}))
+                                      **({"predicted_from_archive": True} if a.predicted_from_archive else {}),
+                                      **({"lead_time_assumption_days": a.lead_time_assumption_days}
+                                         if a.lead_time_assumption_days is not None else {}))
             except FetchError as e:
                 print(f"snapshot failed: {e}", file=sys.stderr)
                 return 1

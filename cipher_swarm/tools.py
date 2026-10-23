@@ -258,16 +258,25 @@ def events_since(snap: Snapshot, symbol: str, hours: int = 24) -> dict:
 
 
 def calendar_ahead(snap: Snapshot, symbol: str, hours: int = 168) -> dict:
-    """Sourced scheduled events that apply to the symbol and fall in the next `hours`, counting only rows already
-    known at as_of (known_since <= as_of). Unsourced rows are skipped and counted."""
+    """Scheduled events that apply to the symbol and fall in the next `hours`, counting only rows already known at
+    as_of (known_since <= as_of). `sourced` events come from a page that lists dates; `sourced_by_rule` events are dates
+    derived from a rule a page states (basis "rule"). Unsourced rows are skipped and counted. If the snapshot was built
+    with a lead-time assumption the result says so (`assumption`) and says that it is an assumption."""
     from .econ_calendar import applies
     if not snap.has_calendar():
         raise ToolError("no calendar in this snapshot")
     rows = [r for r in snap.calendar(snap.as_of, snap.as_of + hours * 3600) if applies(r[2], symbol)]
-    events = [{"id": r[0], "kind": r[1], "event_ts": r[3], "precision": r[4],
-               "hours_ahead": _r(max(0.0, (r[3] - snap.as_of) / 3600))} for r in rows if r[6] == "sourced"]
-    return {"window_h": hours, "events": events, "n": len(events),
-            "unsourced_skipped": sum(1 for r in rows if r[6] != "sourced")}
+    ok = [r for r in rows if r[6] in ("sourced", "sourced_by_rule")]
+    out = {"window_h": hours,
+           "events": [{"id": r[0], "kind": r[1], "event_ts": r[3], "precision": r[4], "status": r[6],
+                       "basis": "rule" if r[6] == "sourced_by_rule" else "page",
+                       "hours_ahead": _r(max(0.0, (r[3] - snap.as_of) / 3600)), "date_changed": bool(r[10])} for r in ok],
+           "n": len(ok), "unsourced_skipped": len(rows) - len(ok), "assumption": snap.meta.get("calendar_assumption")}
+    if out["assumption"]:
+        out["assumption_note"] = ("ASSUMPTION: these events' known_since was set to their date minus the lead time, "
+                                  "not to a publication date; events whose date changed between retrievals are excluded: "
+                                  + snap.meta.get("calendar_excluded_date_changed", "[]"))
+    return out
 
 
 @dataclass(frozen=True)

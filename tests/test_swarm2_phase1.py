@@ -268,20 +268,21 @@ class TestCalendar(Base):
         self.assertEqual(len({r[0] for r in rows}), len(rows))
         for r in rows:
             row = dict(zip(econ_calendar.COLUMNS, r))
-            self.assertIn(row["status"], ("sourced", "unsourced"))
+            self.assertIn(row["status"], ("sourced", "sourced_by_rule"))
             self.assertTrue(row["source"])
             self.assertEqual(row["known_since"], utc(econ_calendar.RETRIEVED + "T00:00"))
             if row["status"] == "sourced":
                 self.assertIn("https://www.", row["source"])
         kinds = {r[1] for r in rows}
         self.assertEqual(kinds, {"fomc", "cpi", "opex_m", "opex_q"})
-        self.assertTrue(all(r[6] == "unsourced" for r in rows if r[1].startswith("opex")))  # Deribit page not readable
+        self.assertTrue(all(r[6] == "sourced_by_rule" for r in rows if r[1].startswith("opex")))  # a rules page, not dates
 
     def test_dates_match_the_primary_pages(self):
         ids = {r[0]: r for r in econ_calendar.rows()}
-        self.assertEqual(ids["fomc:2026-10-28"][3], utc("2026-10-28T00:00"))
-        self.assertEqual(ids["fomc:2026-10-28"][4], "day")
-        self.assertIn("tentative", ids["fomc:2027-06-09"][8])
+        self.assertEqual(ids["fomc:2026-10"][3], utc("2026-10-28T00:00"))
+        self.assertEqual(ids["fomc:2026-10"][4], "day")
+        self.assertIn("tentative", ids["fomc:2027-06"][8])
+        self.assertEqual(ids["fomc:2027-06"][3], utc("2027-06-09T00:00"))
         self.assertEqual(ids["cpi:2026-10"][3], utc("2026-11-10T13:30"))  # 08:30 EST
         self.assertEqual(ids["cpi:2026-09"][3], utc("2026-10-14T12:30"))  # 08:30 EDT
         self.assertEqual(sum(1 for r in ids if r.startswith("fomc:2026")), 8)
@@ -299,7 +300,7 @@ class TestCalendar(Base):
         db = sqlite3.connect(p)
         db.executescript(SCHEMA)
         db.executemany("INSERT INTO meta VALUES (?,?)", [("snapshot_id", "cal"), ("as_of", str(as_of))])
-        db.executemany("INSERT INTO calendar VALUES (?,?,?,?,?,?,?,?,?)", econ_calendar.rows())
+        db.executemany(f"INSERT INTO calendar VALUES ({','.join('?' * len(econ_calendar.COLUMNS))})", econ_calendar.rows())
         db.commit()
         db.close()
         return Snapshot(p)
@@ -308,15 +309,16 @@ class TestCalendar(Base):
         snap = self.calendar_snapshot(utc("2026-10-26T00:00"))
         try:
             out = calendar_ahead(snap, "BTCUSDT", 168)
-            self.assertEqual([e["id"] for e in out["events"]], ["fomc:2026-10-28"])
-            self.assertEqual(out["unsourced_skipped"], 1)  # opex_m:2026-10-30 is in the window but unsourced
-            self.assertEqual(calendar_ahead(snap, "SUIUSDT", 168)["unsourced_skipped"], 0)  # opex scope is BTC, ETH
+            self.assertEqual([e["id"] for e in out["events"]], ["fomc:2026-10", "opex_m:2026-10-30"])
+            self.assertEqual([e["basis"] for e in out["events"]], ["page", "rule"])
+            self.assertEqual(out["unsourced_skipped"], 0)
+            self.assertEqual([e["id"] for e in calendar_ahead(snap, "SUIUSDT", 168)["events"]], ["fomc:2026-10"])  # opex scope is BTC, ETH
             self.assertEqual(calendar_ahead(snap, "BTCUSDT", 168), calendar_ahead(snap, "BTCUSDT", 168))
         finally:
             snap.close()
         snap = self.calendar_snapshot(utc("2026-10-28T10:00"))  # during the decision day: still ahead
         try:
-            self.assertEqual([e["id"] for e in calendar_ahead(snap, "ETHUSDT", 24)["events"]], ["fomc:2026-10-28"])
+            self.assertEqual([e["id"] for e in calendar_ahead(snap, "ETHUSDT", 24)["events"]], ["fomc:2026-10"])
         finally:
             snap.close()
         snap = self.calendar_snapshot(utc("2026-10-10T00:00"))  # before the rows were known: nothing shows
