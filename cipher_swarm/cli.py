@@ -62,6 +62,9 @@ def main(argv=None) -> int:
                         "historical snapshot without open interest, taker flow or predicted funding (those only exist for now)")
     p.add_argument("--archive", default=None, help="live sources: copy collector rows with fetched_at <= as_of from this archive")
     p.add_argument("--calendar", action="store_true", help="live sources: include the scheduled-event calendar")
+    p.add_argument("--predicted-from-archive", action="store_true",
+                   help="live sources: take Hyperliquid predicted funding from --archive (fetched_at <= as_of), "
+                        "falling back to the export-time value")
 
     p = sub.add_parser("run", help="run a research swarm and write the brief")
     p.add_argument("--db", required=True)
@@ -205,13 +208,16 @@ def main(argv=None) -> int:
 
     a = ap.parse_args(argv)
     if a.cmd == "snapshot":
+        if a.predicted_from_archive and not a.archive:
+            ap.error("--predicted-from-archive needs --archive")
         if a.source in ("live", "hyperliquid"):
             from .live import FetchError, export_snapshot
             try:
                 sid = export_snapshot(a.out, load_universe(a.universe), hours=a.hours, historical=a.as_of is not None,
                                       now_ms=None if a.as_of is None else int(a.as_of * 1000), source=a.source,
                                       **({"archive": a.archive} if a.archive else {}),
-                                      **({"calendar": True} if a.calendar else {}))
+                                      **({"calendar": True} if a.calendar else {}),
+                                      **({"predicted_from_archive": True} if a.predicted_from_archive else {}))
             except FetchError as e:
                 print(f"snapshot failed: {e}", file=sys.stderr)
                 return 1
