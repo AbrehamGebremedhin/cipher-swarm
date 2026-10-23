@@ -111,3 +111,23 @@ python3 -m cipher_swarm watch-dryrun --snapshot /tmp/hl-long.db --days 200 --out
 
 Anything that changes `watch_rules.json` after the dry-run has been seen is a new trial: bump `version` and
 log it.
+
+## First dry-run on real data (2026-10-23)
+
+These are rules v1 on a Hyperliquid snapshot: 4900 hourly bars for each of the 24 placeholder-universe coins,
+`as_of` 2026-10-23 20:00 UTC, 200 days evaluated. The full report, including the trigger log, is in
+`eval_results/watcher_dryrun_v1_2026-10-23.json`.
+
+| | Value |
+|---|---|
+| Triggers kept | 1568 (7.8 a day). 1004 were dropped by the cooldown and 876 by the daily cap of 12 |
+| Days with a trigger | 97.5% |
+| Precision for a 24h volatility spike | 0.202 (Wilson 0.183 to 0.223) |
+| Base rate | 0.102 over 112,968 symbol-hours |
+| Lift | 1.98 |
+| By rule | `volume_x5` 1313 triggers, precision 0.20; `ret1h_z` 393, 0.23; `ret4h_z` 121, 0.28; `premium_jump` 12, 0.42 (a rule's count includes triggers it shares with other rules) |
+| Kill verdict | **triggered**: fires on 98% of days, above the 50% limit |
+
+The lift is real but modest, and the rules fire far too often to be a rare-event trigger, mostly because of
+`volume_x5`. Per the protocol, rules v1 are not tuned on this result. Any new thresholds become version 2,
+a new trial that is logged as one. Whether to run that trial is a gate-1 decision for the owner.
