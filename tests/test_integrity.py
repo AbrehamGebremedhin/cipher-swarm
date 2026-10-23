@@ -276,5 +276,27 @@ class TestGap4SparseWindowsDoNotResolve(unittest.TestCase):
             board.close()
 
 
+class TestGap5LiquidationLabelIsABarrierTouch(unittest.TestCase):
+    """liq_touch_7d resolves on traded hourly highs against a fixed level: a barrier touch, not a margin breach.
+    Its docstring and question text must say so, and the missing margin-breach target must be on record."""
+
+    def test_question_text_and_docstrings_say_barrier_touch(self):
+        from cipher_swarm import forecasting as F
+        text = F.QTYPES["liq_touch_7d"]["text"].format(sym="BTCUSDT", lvl=123.0)
+        self.assertIn("barrier", text.lower())
+        self.assertIn("not a margin", text.lower())
+        for doc in (F.liq_touch_7d.__doc__ or "", F.__doc__):
+            self.assertIn("barrier", doc.lower())
+            self.assertIn("margin", doc.lower())
+
+    def test_margin_breach_target_is_an_explicit_todo(self):
+        import inspect
+        from pathlib import Path
+        from cipher_swarm import forecasting as F
+        self.assertTrue("TODO(margin-breach)" in inspect.getsource(F), "no TODO(margin-breach) in forecasting.py")
+        review = (Path(__file__).resolve().parents[1] / "docs" / "REVIEW.md").read_text()
+        self.assertTrue("margin-breach" in review, "no margin-breach entry in docs/REVIEW.md")
+
+
 if __name__ == "__main__":
     unittest.main()

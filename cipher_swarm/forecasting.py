@@ -9,7 +9,9 @@ Questions (per symbol):
   fund_hi       Will Binance funding over the next 72h average at least the carry's cost-break-even APR?
   up_7d         Will the close 168h from now be above the close now?
   vol_up_24h    Will realized volatility over the next 24h exceed the last 7 days' realized volatility?
-  liq_touch_7d  Will price touch the short leg's liquidation level within 168h?
+  liq_touch_7d  Will an hourly high touch the short leg's estimated liquidation level within 168h? A barrier-touch
+                target on traded highs against a level fixed at t0, not a margin breach: Hyperliquid liquidates
+                on mark price, account equity and margin mode, none of which this label models.
 
 Interval forecast (conformal):
   vol24         An 80% range for next-24h realized volatility, split-conformal on this coin's own
@@ -31,7 +33,8 @@ QTYPES = {
                                          "(the carry's break-even after costs)?"},
     "up_7d": {"horizon_h": 168, "text": "Will {sym}'s close 168 hours from now be above its close now?"},
     "vol_up_24h": {"horizon_h": 24, "text": "Will {sym}'s realized volatility over the next 24h exceed its last-7-day realized volatility?"},
-    "liq_touch_7d": {"horizon_h": 168, "text": "Will {sym} trade at or above {lvl:.6g} (the 3x short leg's liquidation level) within 168 hours?"},
+    "liq_touch_7d": {"horizon_h": 168, "text": "Will {sym}'s hourly high reach {lvl:.6g} within 168 hours? This is a barrier touch "
+                                              "at the 3x short leg's estimated liquidation level, not a margin-breach check."},
 }
 VOL_ALPHA = 0.2  # 80% intervals
 VOL_ORIGINS = 30
@@ -149,6 +152,12 @@ def vol_up_24h(snap: Snapshot, sym: str, rm_offset: float = 0.0) -> dict:
 
 
 def liq_touch_7d(snap: Snapshot, sym: str) -> dict:
+    """Barrier-touch target: does any hourly high in (t0, t0+168h] reach close_t0 * (1 + d), d being the 3x
+    isolated short's liquidation distance from rules.LIQ? It is not a margin breach: a real liquidation depends on
+    mark price (not traded highs), equity after funding and fees, and margin mode.
+
+    TODO(margin-breach): add a separate margin-breach target (mark-price path, funding-adjusted equity, the venue's
+    maintenance schedule) as its own question type, scored on its own; see docs/REVIEW.md. Not built yet."""
     from .tools import liq_stats
     m = liq_stats(snap, sym)
     close = snap.candles(sym, 1)[-1][4]
