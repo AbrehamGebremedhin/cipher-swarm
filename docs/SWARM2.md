@@ -85,6 +85,32 @@ The calendar is a set of deterministic rows. Each row has a `source`, a `known_s
 - **Tools skip unsourced rows** and report how many they skipped. There are none at the moment.
 - **Not included yet:** token unlocks. They need a sourced unlock schedule, and the plan names none.
 
+## Collector health, morning check and daily digests (`tools/`, read-only)
+
+Three stdlib scripts that only read. Databases are opened with SQLite's `mode=ro&immutable=1`: no lock, no
+`-shm` file, nothing written anywhere (tests compare the whole directory tree before and after, and scan the source
+for any write). One caveat of an immutable reader: rows still sitting in a non-empty `-wal` file are not visible, and
+the check warns when that file exists.
+
+```
+python3 tools/collector_check.py  --archive archive/collector.db          # exit 0 PASS, 1 WARN, 2 FAIL
+python3 tools/collector_digest.py --archive archive/collector.db          # one sha256 per UTC day
+python3 tools/morning_check.py --repo /path/to/cipher-swarm --archive /path/to/archive/collector.db
+```
+
+- **`collector_check.py`:** fetch runs per UTC day against the expected 48 (cron minutes 25,55) minus the runs the
+  collector skipped in its 00:00-00:20 UTC blackout; missed slots; gaps over 45 minutes; the age of the last fetch;
+  no-data rows by source and kind; the size and its growth per day. FAIL: unreadable or not a collector archive, no
+  fetch, last fetch over 2 hours old, or under 80% of the expected runs in 7 days. WARN: a missed slot, a gap, a
+  failed run, a last fetch over 45 minutes old, or under 95% overall.
+- **`collector_digest.py`:** a sha256 per UTC day over that day's rows of `fetches`, `asset_ctx`, `predicted` and
+  `no_data`, in primary-key order. A day's digest ignores later days and changes if any of its rows is edited,
+  deleted or added; a day not yet over is marked `open`. Nothing is posted anywhere: keep the output and compare later.
+- **`morning_check.py`:** the last daily run and when its output was written, whether a run exists after 00:05 UTC
+  today, the tail of `runs/daily/cron.log`, resolved / open / unresolvable forecasts per question type from
+  `scores.db`, and the collector verdict. It imports nothing from `cipher_swarm`, never runs `daily.sh`, and exits 2
+  if there is no run after 00:05 UTC once it is past 00:35.
+
 ## Snapshot and tools
 
 `snapshot --source live|hyperliquid --archive archive/collector.db --calendar` copies two things into new
