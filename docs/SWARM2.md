@@ -3,6 +3,28 @@
 Phase 1 of "Swarm 2.0: research and plan". It adds a data layer and an offline experiment. It does not change
 the brief, the Cipher v2 gate, `daily.sh`, or any role. Nothing here starts a swarm run or calls a model.
 
+## Status (updated 2026-10-24)
+
+The daily forward test restarted on 2026-10-24 and runs 14 days (so to about 2026-11-07 [Likely]); `forecasting.py`,
+`scoreboard.py` and `snapshot.py` are frozen on `main` until it ends (`docs/REVIEW.md`). This branch changes
+`snapshot.py`, so it cannot merge before then, and not until the forecast equivalence test below keeps passing.
+
+| Item | State | Notes |
+|---|---|---|
+| Collector (`collector.py`, `collect.sh`) | **built, not installed by me** | cron line documented (`25,55 * * * *`), never added to a crontab here |
+| Calendar (FOMC, CPI, Deribit expiries), `lead_time_assumption_days` | **built** | Deribit rows are `sourced_by_rule`; no publication dates invented |
+| Tools `events_since`, `calendar_ahead` | **built, given to no role** | an `events` topic in `roles.py` is not built |
+| Snapshot log and calendar tables, `--archive`, `--calendar`, `--predicted-from-archive` | **built, blocked from merging** | `snapshot.py` freeze (until the 14-day test ends) |
+| Forecast equivalence test (`tests/test_forecast_equivalence.py`) | **built, passing** | branch and main (`506a9f9`) forecast byte-identically on a synthetic snapshot and a real Hyperliquid cut; needs git history |
+| Collector health, morning check, daily batch digests (`tools/`) | **built (read-only)** | see the tools section |
+| Watcher dry-run v1 and the v2 runner | **built, closed** | experiment 1 is closed: v1 and v2 failed, no v3 (`eval_results/TRIALS.md`) |
+| Paired Brier SD / minimum detectable difference (`power.py`) | **built, run once** | the restarted 14-day test is underpowered by this measure |
+| Experiment 3, scheduled-event study | **built, power-gated** | one-shot; protocol `eval_results/events_protocol.json`; outcome in the events section |
+| Predicted funding on Hyperliquid | **blocked: finding** | `nextFundingTime` is the start of the current hour (past), so `predicted_next` never uses it; fixing it touches a frozen file and needs a decision |
+| Token unlock calendar | **blocked** | needs a sourced unlock schedule; the plan names none |
+| `events` role/topic, event-triggered runs, a ledger anchor for collector batches | **not built** | no triggered runs exist; nothing is anchored |
+| Trial 3 of any volatility trigger | **blocked** | needs at least 90 days of fresh forward data, a new protocol and a power-set floor (`eval_results/TRIALS.md`) |
+
 ## Collector (`cipher_swarm/collector.py`, `collect.sh`)
 
 Every 30 minutes the collector appends to its own SQLite file (default `archive/collector.db`, gitignored).
