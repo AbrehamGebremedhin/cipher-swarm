@@ -24,7 +24,7 @@ Run every command below from this folder.
 ```bash
 python3 -W ignore -m unittest discover -s tests
 ```
-Expect `Ran 374 tests ... OK`. If it fails, stop here: it is almost always the Python version.
+Expect `Ran 416 tests ... OK`. If it fails, stop here: it is almost always the Python version.
 
 ## 4. First run: offline, mock model, local ledger (about 1 min)
 
@@ -161,7 +161,7 @@ Fees, leverage, limits and the coin list in `cipher_swarm/rules.py` are placehol
 
 | Symptom | Fix |
 |---|---|
-| `Ran 374 tests` fails at import | Python older than 3.11 |
+| `Ran 416 tests` fails at import | Python older than 3.11 |
 | Binance 403 / 451 in preflight | Use `preflight --source hyperliquid` and `snapshot --source hyperliquid`, or build a Binance snapshot on a host that accepts it |
 | `database is locked` | A previous run is still alive. Check with `status`, then `kill`, or delete the run's `.db` files |
 | Hedera preflight fails on SDK | `uv sync` |

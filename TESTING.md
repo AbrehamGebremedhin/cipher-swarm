@@ -8,7 +8,7 @@ Run everything from the repo root. Stop at the first stage that fails, and keep 
 
 ```bash
 python3 --version                                   # needs 3.11+
-python3 -W ignore -m unittest discover -s tests     # expect: Ran 374 tests ... OK (about 8 min; on Windows use WSL, the chaos tests need SIGKILL)
+python3 -W ignore -m unittest discover -s tests     # expect: Ran 416 tests ... OK (about 9 min; on Windows use WSL, the chaos tests need SIGKILL)
 ```
 **Pass:** OK. **If not:** don't go further; the failure is environmental (Python version, disk).
 
