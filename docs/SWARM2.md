@@ -245,7 +245,7 @@ placebo-vs-placebo groups only; the study stops if `2.8 * SD / sqrt(n_events)` e
 underpowered, and a temporary early read makes the test fail).
 
 - [Likely] The date depends on the SD, which comes from only 15 groups (a standard error of roughly 19%); the number of
-  events needed scales with SD squared, so a range of about 47 to 100 events is plausible.
+  events needed scales with SD squared, so about 45 to 96 events (the SD plus or minus one standard error) is plausible.
 - **Assumptions of the date:** the calendar's 34 study events after 2026-10-23, then its 2027 rate of 28 a year
   (8 FOMC, 12 CPI, 8 monthly expiries); every future event's candles are captured in time (Hyperliquid keeps about
   5,000 hourly candles, so an export at least every 150 days); the SD stays as estimated; the same eligibility and
