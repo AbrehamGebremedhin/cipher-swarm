@@ -224,6 +224,61 @@ def flow_stats(snap: Snapshot, symbol: str, window: int = 48, span: int = 336, s
     }
 
 
+def events_since(snap: Snapshot, symbol: str, hours: int = 24) -> dict:
+    """Collector log for the symbol over the last `hours`: rows fetched in (as_of - hours, as_of] only, so a replay
+    sees exactly what a live run at the same as_of saw. Gaps (failed, missed or skipped fetches) are counted, never
+    hidden. Row ids are returned so a finding can cite the row it relies on."""
+    if not snap.has_log():
+        raise ToolError("no collector log in this snapshot")
+    since = snap.as_of - hours * 3600
+    ctx = snap.log("log_asset_ctx", symbol, since)
+    pred = snap.log("log_predicted", symbol, since)
+    gaps = snap.log("log_no_data", symbol, since)
+    if not (ctx or pred or gaps):
+        raise ToolError(f"no collector rows for {symbol} in the last {hours}h")
+    oi = [r[4] for r in ctx if r[4] is not None]
+    out = {
+        "window_h": hours,
+        "observations": len(ctx),
+        "predicted_observations": len(pred),
+        "no_data_rows": len(gaps),
+        "no_data_reasons": sorted({r[5].split(":")[0] for r in gaps}),
+        "expected_slots": int(hours * 2),  # the collector runs every 30 minutes
+        "oi_change_pct": _r((oi[-1] / oi[0] - 1) * 100) if len(oi) > 1 and oi[0] else None,
+        "last_fetched_at": max([r[3] for r in ctx] + [r[3] for r in pred] + [r[4] for r in gaps]),
+        "rows": [f"log_asset_ctx:{r[0]}" for r in ctx[-10:]] + [f"log_predicted:{r[0]}" for r in pred[-5:]]
+                + [f"log_no_data:{r[0]}" for r in gaps[-10:]],
+    }
+    if ctx:
+        last = ctx[-1]
+        out.update(funding_last=last[5], premium_last=last[6], mark_px_last=last[7])
+    if pred:
+        out.update(predicted_rate_last=pred[-1][5], predicted_next_ts=pred[-1][7])
+    return out
+
+
+def calendar_ahead(snap: Snapshot, symbol: str, hours: int = 168) -> dict:
+    """Scheduled events that apply to the symbol and fall in the next `hours`, counting only rows already known at
+    as_of (known_since <= as_of). `sourced` events come from a page that lists dates; `sourced_by_rule` events are dates
+    derived from a rule a page states (basis "rule"). Unsourced rows are skipped and counted. If the snapshot was built
+    with a lead-time assumption the result says so (`assumption`) and says that it is an assumption."""
+    from .econ_calendar import applies
+    if not snap.has_calendar():
+        raise ToolError("no calendar in this snapshot")
+    rows = [r for r in snap.calendar(snap.as_of, snap.as_of + hours * 3600) if applies(r[2], symbol)]
+    ok = [r for r in rows if r[6] in ("sourced", "sourced_by_rule")]
+    out = {"window_h": hours,
+           "events": [{"id": r[0], "kind": r[1], "event_ts": r[3], "precision": r[4], "status": r[6],
+                       "basis": "rule" if r[6] == "sourced_by_rule" else "page",
+                       "hours_ahead": _r(max(0.0, (r[3] - snap.as_of) / 3600)), "date_changed": bool(r[10])} for r in ok],
+           "n": len(ok), "unsourced_skipped": len(rows) - len(ok), "assumption": snap.meta.get("calendar_assumption")}
+    if out["assumption"]:
+        out["assumption_note"] = ("ASSUMPTION: these events' known_since was set to their date minus the lead time, "
+                                  "not to a publication date; events whose date changed between retrievals are excluded: "
+                                  + snap.meta.get("calendar_excluded_date_changed", "[]"))
+    return out
+
+
 @dataclass(frozen=True)
 class ToolSpec:
     fn: Callable
@@ -244,6 +299,10 @@ REGISTRY = {
                                                      "probability volatility changed in the last 24h, most likely hours since the last change."),
     "flow_stats": ToolSpec(flow_stats, "Early-warning trend in taker order-flow imbalance: Kendall tau of rolling variance "
                                        "and lag-1 autocorrelation over 14 days."),
+    "events_since": ToolSpec(events_since, "Collector log for the last 24h: open interest change, funding, premium, "
+                                           "predicted funding, and every no-data gap, with row ids to cite."),
+    "calendar_ahead": ToolSpec(calendar_ahead, "Sourced scheduled events (FOMC, CPI, options expiry) in the next 168h "
+                                               "that were already known at the snapshot time."),
 }
 
 

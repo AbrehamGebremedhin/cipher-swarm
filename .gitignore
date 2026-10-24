@@ -13,3 +13,4 @@ ui/dist/
 ui/public/data/
 ui/test-results/
 ui/tsconfig.tsbuildinfo
+archive/

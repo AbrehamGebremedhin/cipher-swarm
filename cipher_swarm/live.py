@@ -21,6 +21,17 @@ time (the latest one) is kept in meta `predicted_observed_at`. This trades exact
 feature: an estimate may include premium samples from as_of up to its observation, i.e. the start
 minute plus however long the export has run (minutes for the 00:05 UTC daily run).
 
+Documented bound: a value stamped at as_of was observed at most PREDICTED_MAX_SHIFT_S (one hour) after as_of,
+so meta predicted_observed_at - as_of is in [0, PREDICTED_MAX_SHIFT_S]. An observation later than that (an export
+that ran into the next hour) is not stamped: it is dropped and counted in meta `predicted_dropped`.
+
+Archive option: with `predicted_from_archive=True` (needs `archive`) the Hyperliquid predicted rate comes from the
+collector archive instead: the latest observation with as_of - PREDICTED_ARCHIVE_MAX_AGE_S < fetched_at <= as_of
+whose settlement is still ahead of as_of, stamped at its real fetched_at, so nothing is shifted and a historical
+snapshot gets a real point-in-time value. A symbol with no such row falls back to the export-time path above (or to
+nothing, in a historical export). Meta `predicted_sources` counts both. Binance predicted rates are not archived and
+always use the export-time path.
+
 Known gaps to check on first run: Hyperliquid coin names differ for some assets
 (e.g. kPEPE vs 1000PEPEUSDT) -> HL_COIN_OVERRIDES; a symbol missing on Hyperliquid is fine
 (xvenue becomes a missing cell, the brief is marked degraded).
@@ -49,6 +60,8 @@ HOUR_MS = 3_600_000
 HL_COIN_OVERRIDES: dict[str, str] = {}
 
 Fetch = Callable[[str, Optional[dict]], object]  # (url, json_body or None) -> parsed JSON
+PREDICTED_MAX_SHIFT_S = 3600         # see the module docstring: how far past as_of a stamped prediction may have been observed
+PREDICTED_ARCHIVE_MAX_AGE_S = 3600   # an archived prediction older than this is not used (the collector runs every 30 min)
 
 
 class FetchError(RuntimeError):
@@ -303,13 +316,56 @@ def fetch_hyperliquid_symbol(symbol: str, hours: int, now_ms: int, fetch: Fetch 
             "premium": premium, "oi": [], "taker": [], "predicted": [], "funding_hl": []}
 
 
+def copy_archive(db: sqlite3.Connection, archive: str, symbols: list[str], as_of: float, hours: int) -> dict:
+    """Copy collector rows with as_of - hours < fetched_at <= as_of into the snapshot's log_* tables. Rows fetched
+    after as_of (for example during this export) are left out: a replay at as_of could not have seen them."""
+    src = sqlite3.connect(f"file:{archive}?mode=ro", uri=True)
+    n = {}
+    try:
+        marks = ",".join("?" * len(symbols))
+        for table, cols in (("asset_ctx", "id, symbol, event_ts, fetched_at, open_interest, funding, premium, mark_px, oracle_px"),
+                            ("predicted", "id, symbol, event_ts, fetched_at, venue, rate, interval_h, next_ts"),
+                            ("no_data", "id, symbol, source, event_ts, fetched_at, reason")):
+            rows = src.execute(f"SELECT {cols} FROM {table} WHERE symbol IN ({marks}) AND fetched_at>? AND fetched_at<=?",
+                               (*symbols, as_of - hours * 3600, as_of)).fetchall()
+            db.executemany(f"INSERT INTO log_{table} ({cols}) VALUES ({','.join('?' * len(cols.split(',')))})", rows)
+            n[table] = len(rows)
+    finally:
+        src.close()
+    return n
+
+
+def archive_predicted(archive: str, symbols: list[str], as_of: float) -> dict:
+    """{symbol: (ts, 'hyperliquid', rate, interval_h, next_ts)} from the collector archive: per symbol the latest
+    observation with as_of - PREDICTED_ARCHIVE_MAX_AGE_S < fetched_at <= as_of, kept only if the settlement it
+    predicts is still ahead of as_of. ts is the real fetched_at (floored), never later than as_of."""
+    src = sqlite3.connect(f"file:{archive}?mode=ro", uri=True)
+    try:
+        latest = {}
+        for sym, fetched_at, rate, interval_h, next_ts in src.execute(
+                "SELECT symbol, fetched_at, rate, interval_h, next_ts FROM predicted WHERE venue='hyperliquid' "
+                "AND fetched_at>? AND fetched_at<=? ORDER BY fetched_at, id", (as_of - PREDICTED_ARCHIVE_MAX_AGE_S, as_of)):
+            latest[sym] = (int(fetched_at), "hyperliquid", rate, interval_h, int(next_ts))
+    finally:
+        src.close()
+    wanted = set(symbols)
+    return {s: r for s, r in latest.items() if s in wanted and r[4] > as_of}
+
+
 def export_snapshot(path: str, universe: dict, hours: int = 1440, fetch: Fetch = http_fetch,
                     now_ms: Optional[int] = None, pause: float = 0.15, historical: bool = False,
-                    source: str = "live") -> str:
+                    source: str = "live", archive: Optional[str] = None, calendar: bool = False,
+                    predicted_from_archive: bool = False, lead_time_assumption_days: Optional[float] = None) -> str:
     """Fetch every trading symbol and write a snapshot atomically. Training-only symbols are not
-    exported: the swarm never researches them."""
+    exported: the swarm never researches them. archive: a collector archive to copy log rows from
+    (fetched_at <= as_of only). calendar: include the scheduled-event calendar (econ_calendar.py).
+    predicted_from_archive: take the Hyperliquid predicted rate from the archive (module docstring).
+    lead_time_assumption_days: with calendar, assume this lead time for scheduled events (econ_calendar.py): labelled
+    in every row, in meta calendar_assumption and in every tool result; date-changed events are excluded."""
     if source not in ("live", "hyperliquid"):
         raise ValueError(f"unknown live source: {source}")
+    if predicted_from_archive and not archive:
+        raise ValueError("predicted_from_archive needs an archive")
     now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
     as_of = float((now_ms // HOUR_MS) * 3600)
     tmp = path + ".tmp"
@@ -322,15 +378,27 @@ def export_snapshot(path: str, universe: dict, hours: int = 1440, fetch: Fetch =
         hl_pred = {} if historical else parse_hl_predicted(fetch(HYPERLIQUID, {"type": "predictedFundings"}), now_ms)
     except Exception:  # optional data: a failure here must not lose the export
         hl_pred = {}
-    observed = []
-    for sym in trading_symbols(universe):
+    symbols = trading_symbols(universe)
+    archived = archive_predicted(archive, symbols, as_of) if predicted_from_archive else {}
+    observed, dropped, sources = [], 0, {"archive": 0, "export": 0, "none": 0}
+    for sym in symbols:
         d = (fetch_hyperliquid_symbol(sym, hours, now_ms, fetch, pause) if source == "hyperliquid"
              else fetch_symbol(sym, hours, now_ms, fetch, pause, historical))
         coin = HL_COIN_OVERRIDES.get(sym, sym.removesuffix("USDT"))
-        if coin in hl_pred:
-            d["predicted"] = d["predicted"] + [hl_pred[coin]]
-        observed += [r[0] for r in d["predicted"]]
-        d["predicted"] = [(int(as_of), *r[1:]) for r in d["predicted"]]  # availability rule: see the module docstring
+        export_rows = list(d["predicted"]) + ([hl_pred[coin]] if coin in hl_pred and sym not in archived else [])
+        stamped = []
+        for r in export_rows:  # availability rule and its bound: see the module docstring
+            if r[0] - as_of > PREDICTED_MAX_SHIFT_S:
+                dropped += 1
+                continue
+            observed.append(r[0])
+            stamped.append((int(as_of), *r[1:]))
+        if sym in archived:
+            stamped.append(archived[sym])
+            observed.append(archived[sym][0])
+        hl_row = "archive" if sym in archived else "export" if any(r[1] == "hyperliquid" for r in stamped) else "none"
+        sources[hl_row] += 1
+        d["predicted"] = stamped
         db.executemany("INSERT INTO taker VALUES (?,?,?,?)", [(sym, *r) for r in d["taker"]])
         db.executemany("INSERT INTO predicted_funding VALUES (?,?,?,?,?,?)", [(sym, *r) for r in d["predicted"]])
         db.executemany("INSERT INTO candles VALUES (?,?,?,?,?,?,?)", [(sym, *c) for c in d["candles"]])
@@ -339,13 +407,30 @@ def export_snapshot(path: str, universe: dict, hours: int = 1440, fetch: Fetch =
         db.executemany("INSERT INTO oi VALUES (?,?,?,?)", [(sym, *r) for r in d["oi"]])
         db.executemany("INSERT INTO funding_hl VALUES (?,?,?)", [(sym, *r) for r in d["funding_hl"]])
         counts[sym] = {k: len(v) for k, v in d.items()}
+    extra = []
+    if archive:
+        extra.append(("log_counts", json.dumps(copy_archive(db, archive, trading_symbols(universe), as_of, hours),
+                                               sort_keys=True)))
+    if lead_time_assumption_days is not None and not calendar:
+        raise ValueError("lead_time_assumption_days needs calendar=True")
+    if calendar:
+        from . import econ_calendar
+        lead = lead_time_assumption_days
+        db.executemany(f"INSERT INTO calendar VALUES ({','.join('?' * len(econ_calendar.COLUMNS))})",
+                       econ_calendar.rows(lead))
+        extra.append(("calendar_digest", econ_calendar.digest(lead)))
+        if lead is not None:
+            extra.append(("calendar_assumption", f"lead_time_assumption_days={lead:g}"))
+            extra.append(("calendar_excluded_date_changed", json.dumps(econ_calendar.changed_keys())))
     blob = json.dumps(counts, sort_keys=True)
     # content plus provenance; snapshots exported before this keep the id stored in their meta table
     sid = hashlib.sha256(f"{source}:{as_of}:{universe_digest(universe)}:{content_digest(db)}".encode()).hexdigest()[:12]
     db.executemany("INSERT INTO meta VALUES (?,?)", [
         ("snapshot_id", sid), ("as_of", str(as_of)), ("source", source), ("hours", str(hours)),
         ("counts", blob), ("venue", "Hyperliquid" if source == "hyperliquid" else "Binance"),
-    ] + ([("predicted_observed_at", str(max(observed)))] if observed else []) + ([("unavailable_topics", json.dumps({"oi_check": "no OI history on this venue",
+    ] + ([("predicted_observed_at", str(max(observed)))] if observed else []) + (
+        [("predicted_dropped", str(dropped))] if dropped else []) + (
+        [("predicted_sources", json.dumps(sources, sort_keys=True))] if predicted_from_archive else []) + extra + ([("unavailable_topics", json.dumps({"oi_check": "no OI history on this venue",
                                            "flow": "no taker flow history on this venue",
                                            "xvenue": "no Binance comparison data on this venue"}))]
          if source == "hyperliquid" else []) + ([("historical", "1")] if historical else []))

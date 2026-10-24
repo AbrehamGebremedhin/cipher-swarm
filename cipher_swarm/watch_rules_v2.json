@@ -1,0 +1,27 @@
+{
+  "version": 2,
+  "protocol_sha256": "fe6947009c27a9e4ace9b40c0ffc745a852c006547722f3bb2ca989c43e2b3f8",
+  "protocol_commit": "9b0de8e067b52692982b08f4fe5b92d96e377a0d",
+  "snapshot_id": "7b17a67d3c5f",
+  "note": "Chosen on the tuning half only (watcher_v2_protocol.json). Do not edit by hand: a changed threshold is a new trial.",
+  "cooldown_h": 6,
+  "daily_cap": 12,
+  "outcome": {
+    "name": "rv24_spike",
+    "definition": "sqrt(mean of squared hourly log returns over bars i+1..i+24 / mean of squared hourly log returns over the 168 returns ending at bar i) > 1.5, and the trailing mean is > 0",
+    "horizon_h": 24,
+    "ref_h": 168,
+    "mult": 1.5
+  },
+  "tuning": {
+    "rows": 54816,
+    "days": 96,
+    "skipped_symbols": {},
+    "grid_points": 299,
+    "feasible": 0,
+    "none_feasible": true,
+    "ranked_top": []
+  },
+  "selected": null,
+  "rules": []
+}

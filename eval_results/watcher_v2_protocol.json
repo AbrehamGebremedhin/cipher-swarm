@@ -1,0 +1,155 @@
+{
+  "protocol_version": 1,
+  "title": "Swarm 2.0 experiment 1, trial 2: watcher rules v2",
+  "declared": "2026-10-23, committed before any v2 code or result exists",
+  "trial": {
+    "number": 2,
+    "previous": "rules v1 (cipher_swarm/watch_rules.json), eval_results/watcher_dryrun_v1_2026-10-23.json: failed its kill rule (fires on 97.5% of days)",
+    "one_shot": "This is ONE trial. Tune once on the first half, evaluate once on the second half. If v2 fails any rule below there is no v3 and no re-tuning: experiment 1 stops and the report says so in its first line."
+  },
+  "disclosure": [
+    "Before this protocol was written, the v1 dry-run summary on all 200 days was seen: 1568 triggers, 97.5% of days, precision 0.202 vs base rate 0.102, volume_x5 supplying 1313 of the triggers. That includes the evaluation half, so the evaluation half is not fresh data in the strict sense, and the grid below was shaped knowing v1 fired far too often.",
+    "The v1 trigger log (per-trigger outcomes) is stored in eval_results/watcher_dryrun_v1_2026-10-23.json and has NOT been opened beyond its summary fields.",
+    "Wilson intervals in v1 were too narrow (overlapping outcome windows, volatility clustering); v2 reports a day-block bootstrap instead."
+  ],
+  "data": {
+    "venue": "Hyperliquid",
+    "as_of": 1792785600.0,
+    "as_of_utc": "2026-10-23T20:00:00Z",
+    "bars_requested": 4900,
+    "symbols": "the 24 trading symbols of snapshot.DEFAULT_UNIVERSE; a symbol with too little history is reported as skipped, never replaced",
+    "pin": "The runner refuses a snapshot whose as_of differs from this value: a different snapshot is a different trial."
+  },
+  "rows": {
+    "unit": "one (symbol, hourly bar i) pair; t = close time of bar i (open time + 3600 s)",
+    "eligible": "i >= 192 and bars i-192..i+24 exist with exactly 3600 s spacing (no gaps)",
+    "outcome": {
+      "name": "rv24_spike",
+      "definition": "sqrt(mean of squared hourly log returns over bars i+1..i+24 / mean of squared hourly log returns over the 168 returns ending at bar i) > 1.5, and the trailing mean is > 0",
+      "horizon_h": 24,
+      "ref_h": 168,
+      "mult": 1.5
+    },
+    "features": {
+      "ret1h_z": "|ln(c_i / c_(i-1))| / sqrt(var168 * 1), var168 = mean squared log return of the 168 returns ending at bar i-1",
+      "ret4h_z": "|ln(c_i / c_(i-4))| / sqrt(var168 * 4), var168 = mean squared log return of the 168 returns ending at bar i-4",
+      "volume_x": "volume of bar i / mean volume of bars i-168..i-1",
+      "premium_jump": "|premium at bar i's open timestamp - premium at the previous bar's open timestamp|, missing premium rows never fire",
+      "rv24": "sqrt(mean of squared hourly log returns over the 24 returns ending at bar i)",
+      "rv24_pct": "share of the symbol's rv24 values over its trailing 720 bars (including bar i; at least 168 values) that are <= rv24 at bar i"
+    },
+    "causality": "Every feature uses bars closed by t only. Only the outcome looks forward."
+  },
+  "split": {
+    "window_days": 200,
+    "boundary": "S = as_of - 100 days",
+    "tuning": "rows with t + 24 h <= S (the outcome window must end by S: a 24 h embargo); thresholds may be chosen here only",
+    "evaluation": "rows with t > S and t + 24 h <= as_of; evaluated once",
+    "days": "a day is the 24 h block (S + b*86400, S + (b+1)*86400], b an integer; a half's day count is the number of blocks that contain at least one eligible row (about 99 per half, not 100: the outcome of the last 24 h is unknown)",
+    "state": "cooldown and daily cap start empty in each half"
+  },
+  "trigger_rules": {
+    "combine": "a trigger fires when ANY enabled family fires",
+    "families": {
+      "ret1h_z": {
+        "kind": "abs_return_z",
+        "grid": [
+          null,
+          6,
+          8,
+          10,
+          12
+        ]
+      },
+      "ret4h_z": {
+        "kind": "abs_return_z",
+        "grid": [
+          null,
+          6,
+          8,
+          10,
+          12
+        ]
+      },
+      "volume_x": {
+        "kind": "volume_ratio",
+        "grid": [
+          null,
+          20,
+          40,
+          80
+        ]
+      },
+      "premium_jump": {
+        "kind": "premium_abs_change",
+        "grid": [
+          null,
+          0.002,
+          0.004
+        ]
+      }
+    },
+    "grid_points": 299,
+    "grid_points_note": "5 * 5 * 4 * 3 combinations minus the all-off one; null = family off. The grid is searched on the tuning half only and counts as 299 comparisons in the trial log.",
+    "cooldown_h": 6,
+    "daily_cap": 12,
+    "cooldown_cap_note": "per-symbol cooldown over kept triggers; cap of kept triggers per day block; candidates processed in time order, ties by symbol name; the cooldown is checked first, then the cap. Same values and order as v1. Not tuned."
+  },
+  "baseline": {
+    "name": "rate-matched volatility persistence",
+    "rule": "fire on the top k rows of the half ranked by rv24_pct descending (ties: raw rv24 descending, then t ascending, then symbol), equivalently the top X% of each symbol's own trailing rv24 distribution with the same cut for every symbol, X = k / number of rows",
+    "matching": "k is chosen on the half being scored so that the number of KEPT triggers (after the same cooldown and cap) matches v2's kept count: take the smallest k whose kept count >= v2's, compare with k - 1, and pick the closer count, ties to the smaller k",
+    "tolerance": "matched when |baseline kept - v2 kept| <= max(3, ceil(0.05 * v2 kept)); reported either way",
+    "cooldown_h": 6,
+    "daily_cap": 12
+  },
+  "selection": {
+    "half": "tuning only",
+    "feasible": "fire-day share on the tuning half <= 0.15 and at least 30 kept triggers",
+    "objective": "maximise (v2 precision - rate-matched baseline precision) on the tuning half, the baseline matched to that grid point's kept count",
+    "ties": "lower fire-day share, then fewer kept triggers, then lower grid index (families in the order above, null first, last family varying fastest)",
+    "none_feasible": "v2 fails: no grid point meets the firing cap and minimum count; report and stop"
+  },
+  "evaluation": {
+    "firing_cap": "v2 fire-day share on the evaluation half must be <= 0.15; above it v2 fails, with no re-tuning",
+    "metric": "precision = share of kept triggers followed by rv24_spike",
+    "reported": [
+      "precision of v2 and of the baseline",
+      "unconditional base rate = share of eligible evaluation rows with rv24_spike",
+      "lift over the base rate (v2 precision / base rate) and lift over the baseline (v2 precision / baseline precision)",
+      "firing-day share, kept triggers, triggers dropped by cooldown and by cap, and per-rule trigger counts for v2; the same totals for the baseline"
+    ]
+  },
+  "interval": {
+    "method": "day-block bootstrap: resample the evaluation half's day blocks with replacement",
+    "draws": 2000,
+    "seed": 20261023,
+    "generator": "random.Random(seed).choices over the block list, one draw per resample",
+    "statistics_per_draw": "precision is the ratio of summed spikes to summed kept triggers over the resampled days; base rate is summed spikes over summed eligible rows",
+    "invalid_draws": "a draw with zero kept triggers in v2 or in the baseline is dropped and counted; if more than 5% of draws are dropped the pass rule is not satisfied",
+    "interval": "90%: the 5th and 95th percentile of the draws, linear interpolation between order statistics (type 7)",
+    "wilson": "reported as a labelled 'too narrow' reference only: overlapping outcome windows and volatility clustering make it too narrow"
+  },
+  "pass_rule": {
+    "text": "PASS only if (1) v2 fire-day share on the evaluation half <= 0.15, and (2) the lower bound of the 90% bootstrap interval for (v2 precision - baseline precision) is > 0. Otherwise experiment 1 stops and the report says so in its first line.",
+    "anchoring": "The rules hash is not anchored on any ledger unless v2 passes."
+  },
+  "enforcement": {
+    "order": "the runner reads this file before computing any row or result, records its sha256 and git commit in the report, and refuses to run if the file is not committed",
+    "tune": "writes cipher_swarm/watch_rules_v2.json once (it refuses to overwrite it), from tuning-half rows only",
+    "evaluate": "refuses unless the rules file is committed and records this protocol's sha256, and refuses if any eval_results/watcher_v2_2*.json report already exists (one evaluation only)"
+  },
+  "amendments": [
+    {
+      "date": "2026-10-23",
+      "made_before": "any run of the trial on the real snapshot, any tuning, any evaluation",
+      "found_by": "unit tests on synthetic data",
+      "reason": "rv24_pct has large tie groups at the top (every new 720-hour maximum scores exactly 1.0), so a threshold over distinct values can overshoot a small v2 count and the baseline cannot be rate-matched",
+      "change": "baseline.rule and baseline.matching: strict ranking with a deterministic tie-break, matching over k instead of over distinct theta",
+      "unchanged": "everything else, including the grid, split, metric, bootstrap and pass rule"
+    }
+  ],
+  "features_added": {
+    "rv24": "the raw rv24 value, used only as the tie-break key"
+  }
+}

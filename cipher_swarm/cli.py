@@ -38,6 +38,22 @@ def _ts(v: str) -> float:
 
 
 def main(argv=None) -> int:
+    first = (sys.argv[1:] if argv is None else argv)[:1]
+    if first == ["collect"]:  # the 30-minute collector (collect.sh): needs no keys, so .env is not loaded
+        from .collector import main as collect_main
+        return collect_main((sys.argv[1:] if argv is None else argv)[1:])
+    if first == ["events-study"]:  # experiment 3, power-gated and one-shot: no keys, no model calls
+        from .events_study import main as events_main
+        return events_main((sys.argv[1:] if argv is None else argv)[1:])
+    if first == ["power"]:  # paired Brier SD and minimum detectable difference from a scoreboard: no keys
+        from .power import main as power_main
+        return power_main((sys.argv[1:] if argv is None else argv)[1:])
+    if first == ["watch-v2"]:  # rules v2 trial (tune / evaluate): no keys, no model calls
+        from .watcher import main_v2
+        return main_v2((sys.argv[1:] if argv is None else argv)[1:])
+    if first == ["watch-dryrun"]:  # experiment 1: trigger rules on history, no model calls, no keys
+        from .watcher import main as watch_main
+        return watch_main((sys.argv[1:] if argv is None else argv)[1:])
     _load_dotenv()
     ap = argparse.ArgumentParser(prog="cipher_swarm")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -50,6 +66,14 @@ def main(argv=None) -> int:
     p.add_argument("--as-of", type=_ts, default=None,
                    help="fix the end time: epoch seconds or YYYY-MM-DD (UTC). With --source live this builds a "
                         "historical snapshot without open interest, taker flow or predicted funding (those only exist for now)")
+    p.add_argument("--archive", default=None, help="live sources: copy collector rows with fetched_at <= as_of from this archive")
+    p.add_argument("--calendar", action="store_true", help="live sources: include the scheduled-event calendar")
+    p.add_argument("--lead-time-assumption-days", type=float, default=None,
+                   help="with --calendar: ASSUME scheduled events were known this many days ahead (labelled as an "
+                        "assumption everywhere; events whose date changed between retrievals are excluded)")
+    p.add_argument("--predicted-from-archive", action="store_true",
+                   help="live sources: take Hyperliquid predicted funding from --archive (fetched_at <= as_of), "
+                        "falling back to the export-time value")
 
     p = sub.add_parser("run", help="run a research swarm and write the brief")
     p.add_argument("--db", required=True)
@@ -190,13 +214,23 @@ def main(argv=None) -> int:
     if argv and argv[0] == "preflight":
         from .preflight import main as preflight_main
         return preflight_main(argv[1:])
+
     a = ap.parse_args(argv)
     if a.cmd == "snapshot":
+        if a.predicted_from_archive and not a.archive:
+            ap.error("--predicted-from-archive needs --archive")
+        if a.lead_time_assumption_days is not None and not a.calendar:
+            ap.error("--lead-time-assumption-days needs --calendar")
         if a.source in ("live", "hyperliquid"):
             from .live import FetchError, export_snapshot
             try:
                 sid = export_snapshot(a.out, load_universe(a.universe), hours=a.hours, historical=a.as_of is not None,
-                                      now_ms=None if a.as_of is None else int(a.as_of * 1000), source=a.source)
+                                      now_ms=None if a.as_of is None else int(a.as_of * 1000), source=a.source,
+                                      **({"archive": a.archive} if a.archive else {}),
+                                      **({"calendar": True} if a.calendar else {}),
+                                      **({"predicted_from_archive": True} if a.predicted_from_archive else {}),
+                                      **({"lead_time_assumption_days": a.lead_time_assumption_days}
+                                         if a.lead_time_assumption_days is not None else {}))
             except FetchError as e:
                 print(f"snapshot failed: {e}", file=sys.stderr)
                 return 1

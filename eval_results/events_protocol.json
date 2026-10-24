@@ -1,0 +1,78 @@
+{
+  "protocol_version": 1,
+  "title": "Swarm 2.0 experiment 3: do scheduled events move realised volatility? (power-gated, one shot)",
+  "declared": "2026-10-24, committed before any code or result exists",
+  "one_shot": "ONE evaluation. The power gate is computed first, from placebo windows only. If the study is underpowered the report says so and the event outcomes are never read. If it passes, the events are evaluated once. No tuning, no second pass, no per-kind or per-coin breakdown of the effect.",
+  "disclosure": [
+    "No event-window volatility has been computed or looked at before this protocol was written. The only inputs seen so far are the calendar dates (econ_calendar.py).",
+    "The data is the same Hyperliquid snapshot the volatility-trigger trials (experiment 1, closed) used; those trials never touched event windows."
+  ],
+  "data": {
+    "venue": "Hyperliquid",
+    "as_of": 1792785600.0,
+    "as_of_utc": "2026-10-23T20:00:00Z",
+    "bars": "hourly candles of the snapshot, about 4900 per coin",
+    "coins": "the 24 trading symbols of snapshot.DEFAULT_UNIVERSE; a coin whose hourly series has any gap is left out of the study (reported); at least min_coins coins must remain",
+    "min_coins": 20,
+    "pin": "The runner refuses a snapshot whose as_of differs from this value: a different snapshot is a different study."
+  },
+  "events": {
+    "source": "cipher_swarm/econ_calendar.py rows(lead_time_assumption_days=30)",
+    "kinds": {
+      "fomc": "FOMC decision days (day precision: the event time is 00:00 UTC of the decision day, so the window is that UTC day)",
+      "cpi": "BLS CPI releases, 08:30 ET converted to UTC (12:30 or 13:30 UTC)",
+      "opex_m": "Deribit monthly options expiries that are not quarterly (08:00 UTC; the calendar's opex_m kind, sourced_by_rule). Quarterly expiries (opex_q) are not events of this study."
+    },
+    "lead_time_assumption_days": 30,
+    "lead_time_labelling": "Every result of this study is labelled 'lead_time_assumption_days=30'. The assumption concerns when an event's date could have been known; it does not change an event's measured outcome.",
+    "changed_dates": "events whose date changed between retrievals are excluded (econ_calendar does this when a lead time is assumed)",
+    "start": "an event's window starts at its event time floored to the hour (the bar that contains it)",
+    "eligible": "the 168 returns before the window and the 24 bars of the window exist for at least min_coins coins; decided from timestamps only, never from outcomes"
+  },
+  "unit": "the EVENT. For each event the outcome is the equal-weight mean over the coins of the per-coin outcome; the coins react together, so 24 coins at one event are ONE observation.",
+  "outcome": {
+    "per_coin": "y = 0.5 * ln(F / R), F = mean of squared hourly log returns over the 24 bars starting at the window start, R = mean of squared hourly log returns over the 168 returns ending at the bar before the window start; a coin with F <= 0 or R <= 0 in a window is left out of that window. This is the continuous form of rv24_spike (spike when sqrt(F/R) > 1.5).",
+    "per_window": "mean of y over the coins that have it"
+  },
+  "placebo": {
+    "match": "same UTC weekday and same UTC hour of day as the event's window start, on another date",
+    "separation": "the placebo window start must be at least 3 days from the event time of EVERY calendar event of any kind (fomc, cpi, opex_m, opex_q), so a placebo window and its 24 h never touch an event",
+    "inside_data": "the placebo's 168 return reference and 24 bars are inside the data, for at least min_coins coins",
+    "per_event": 3,
+    "choice": "the 3 eligible placebos nearest in time to the event (ties: the earlier), each placebo used by at most one event: events are served in chronological order",
+    "minimum": "an event with fewer than 2 placebos is dropped (reported)",
+    "statistic": "d = (event outcome) - (mean outcome of its placebos); the test statistic is the mean of d over events"
+  },
+  "power_gate": {
+    "order": "computed BEFORE any event outcome is read",
+    "sd": "the SD of d estimated from placebo-vs-placebo groups only: within each (weekday, hour) class that has an eligible event, the eligible placebo slots are grouped greedily in time order (the earliest unused slot is a pseudo-event, its 3 nearest unused slots are its pseudo-placebos, all four are then used), and d is computed for each group exactly as for an event. Sample SD (n - 1) over all groups of all classes.",
+    "minimum_groups": 10,
+    "minimum_groups_note": "fewer than 10 groups: the SD cannot be estimated, which is treated as underpowered",
+    "minimum_worthwhile_effect": "ln(1.2) = 0.1823215568 (a 20% change in volatility)",
+    "minimum_detectable_difference": "2.8 * SD / sqrt(n_events), n_events the number of eligible events with at least 2 placebos (80% power, two-sided 5%)",
+    "rule": "if the minimum detectable difference exceeds the minimum worthwhile effect, the study is UNDERPOWERED: write the report, say 'underpowered, outcomes not read', and STOP",
+    "underpowered_report": [
+      "the number of events found (by kind), how many were eligible and why others were not",
+      "the number of placebo-vs-placebo groups, the SD, the minimum detectable difference and the minimum worthwhile effect",
+      "the number of events needed: ceil((2.8 * SD / minimum worthwhile effect)^2)",
+      "the date that number is reachable: walk the calendar's study events after the snapshot's as_of in time order, add them to the events found, and take the date of the last one needed plus 24 h; if the calendar (which ends in 2027) runs out, continue at the calendar's 2027 rate of study events per year",
+      "the assumptions of that date: every future event's candles are captured in time (Hyperliquid keeps about 5000 hourly candles, so an export at least every 150 days), the SD stays as estimated, the same eligibility and placebo rules hold, no date changes, the 24-coin universe is unchanged, and the lead-time assumption does not alter any of it"
+    ]
+  },
+  "evaluation_if_the_gate_passes": {
+    "once": "event outcomes are read once, d is computed for every eligible event, and the interval is reported",
+    "interval": {
+      "method": "bootstrap over events: resample the events with replacement",
+      "draws": 2000,
+      "seed": 20261024,
+      "generator": "random.Random(seed).choices over the event list, one draw per resample; statistic = mean of d",
+      "level": "95%: the 2.5th and 97.5th percentile of the draws, linear interpolation between order statistics (type 7)"
+    },
+    "reading": "descriptive only, fixed now: the interval excludes 0 -> event windows differ from matched placebos; the interval lies inside +/- ln(1.2) -> no effect larger than the minimum worthwhile effect; otherwise inconclusive. There is no pass/fail beyond this and nothing is tuned afterwards."
+  },
+  "enforcement": {
+    "order": "the runner reads this file before computing anything, records its sha256 and git commit in the report, and refuses to run if it is not committed",
+    "one_report": "refuses if any eval_results/events_v1_*.json exists",
+    "event_outcomes": "the code path that computes an event window's outcome is separate from the placebo one, and a test makes it raise while the study is underpowered"
+  }
+}
