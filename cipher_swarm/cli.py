@@ -42,6 +42,9 @@ def main(argv=None) -> int:
     if first == ["collect"]:  # the 30-minute collector (collect.sh): needs no keys, so .env is not loaded
         from .collector import main as collect_main
         return collect_main((sys.argv[1:] if argv is None else argv)[1:])
+    if first == ["events-study"]:  # experiment 3, power-gated and one-shot: no keys, no model calls
+        from .events_study import main as events_main
+        return events_main((sys.argv[1:] if argv is None else argv)[1:])
     if first == ["power"]:  # paired Brier SD and minimum detectable difference from a scoreboard: no keys
         from .power import main as power_main
         return power_main((sys.argv[1:] if argv is None else argv)[1:])
