@@ -47,3 +47,17 @@ Experiment 1 (volatility triggers for the watcher) is **closed**: rules v1 and v
    come from `cipher_swarm/power.py` or an equivalent calculation on data the trial will not be scored on. Trial 2's
    30-trigger floor was a hand-picked number and was the binding constraint.
 5. The rule above: never on an earlier trial's own evaluation data.
+
+## 2026-10-24: experiment 3, scheduled-event study (events v1)
+
+- **Protocol:** `eval_results/events_protocol.json`, committed before any code (`b036512`); one shot, power-gated.
+- **Data:** the same Hyperliquid snapshot (`7b17a67d3c5f`, as_of 2026-10-23 20:00 UTC), 24 coins, 4,900 hourly bars.
+  Events from the calendar under a labelled `lead_time_assumption_days=30`.
+- **Result:** UNDERPOWERED, event outcomes not read. 15 usable events (4 FOMC, 7 CPI, 4 monthly expiries); SD of the
+  placebo-vs-placebo difference 0.535 over 15 groups; minimum detectable difference 0.387 against a minimum worthwhile
+  effect of 0.182 (ln 1.2). About 68 events are needed (53 more), reachable around 2028-08-15 if every future
+  event's candles are captured. Report: `eval_results/events_v1_2026-10-24.json`.
+- **Looks:** placebo windows only. No event-window outcome was computed.
+- **A further trial would need** the same four things as a trial 3 above, and in particular more events, not a
+  different threshold: this study may not be re-run on this snapshot's own event windows once they have been read, and
+  they have not been read yet, so it can still be run when the gate passes on a longer archive.

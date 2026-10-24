@@ -1,0 +1,56 @@
+{
+  "verdict": "UNDERPOWERED: outcomes not read. 15 usable events; the minimum detectable difference 0.387 exceeds the minimum worthwhile effect 0.182. About 68 events are needed, reachable around 2028-08-15 (assumptions listed in the report). Every figure assumes lead_time_assumption_days=30.",
+  "lead_time_assumption": "lead_time_assumption_days=30",
+  "protocol": {
+    "file": "events_protocol.json",
+    "sha256": "9e13ecd1c317c2c07ae8f472c87b871a148a290a9acd7a0151ff662a6ebaaaa0",
+    "commit": "b03651290699094f058635779dd70bbbdfa10220"
+  },
+  "data": {
+    "snapshot_id": "7b17a67d3c5f",
+    "as_of": 1792785600.0,
+    "coins": 24,
+    "coins_left_out": {}
+  },
+  "events": {
+    "calendar_events_of_the_study_kinds": 56,
+    "by_kind_in_calendar": {
+      "fomc": 16,
+      "cpi": 24,
+      "opex_m": 16
+    },
+    "eligible_inside_the_data": 15,
+    "by_kind_eligible": {
+      "fomc": 4,
+      "cpi": 7,
+      "opex_m": 4
+    },
+    "dropped_for_too_few_placebos": [],
+    "used": 15,
+    "by_kind_used": {
+      "fomc": 4,
+      "cpi": 7,
+      "opex_m": 4
+    }
+  },
+  "gate": {
+    "placebo_groups": 15,
+    "groups_dropped_for_missing_outcomes": 0,
+    "sd_of_difference": 0.5350817927928273,
+    "events_used": 15,
+    "z_power": 2.8,
+    "minimum_detectable_difference": 0.3868410695044799,
+    "minimum_worthwhile_effect": 0.1823215567939546,
+    "minimum_groups": 10
+  },
+  "event_outcomes_read": false,
+  "events_needed": 68,
+  "reachable": {
+    "events_still_needed": 53,
+    "date": "2028-08-15",
+    "within_calendar": false,
+    "study_events_per_year_in_calendar": 28,
+    "calendar_year_used_for_the_rate": 2027
+  },
+  "assumptions_of_the_date": "the assumptions of that date: every future event's candles are captured in time (Hyperliquid keeps about 5000 hourly candles, so an export at least every 150 days), the SD stays as estimated, the same eligibility and placebo rules hold, no date changes, the 24-coin universe is unchanged, and the lead-time assumption does not alter any of it"
+}

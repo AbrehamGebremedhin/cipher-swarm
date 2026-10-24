@@ -19,7 +19,7 @@ The daily forward test restarted on 2026-10-24 and runs 14 days (so to about 202
 | Collector health, morning check, daily batch digests (`tools/`) | **built (read-only)** | see the tools section |
 | Watcher dry-run v1 and the v2 runner | **built, closed** | experiment 1 is closed: v1 and v2 failed, no v3 (`eval_results/TRIALS.md`) |
 | Paired Brier SD / minimum detectable difference (`power.py`) | **built, run once** | the restarted 14-day test is underpowered by this measure |
-| Experiment 3, scheduled-event study | **built, power-gated** | one-shot; protocol `eval_results/events_protocol.json`; outcome in the events section |
+| Experiment 3, scheduled-event study | **built, run once: underpowered, outcomes not read** | 15 events found, about 68 needed, reachable around 2028-08-15 [Likely]; see the events section |
 | Predicted funding on Hyperliquid | **blocked: finding** | `nextFundingTime` is the start of the current hour (past), so `predicted_next` never uses it; fixing it touches a frozen file and needs a decision |
 | Token unlock calendar | **blocked** | needs a sourced unlock schedule; the plan names none |
 | `events` role/topic, event-triggered runs, a ledger anchor for collector batches | **not built** | no triggered runs exist; nothing is anchored |
@@ -214,6 +214,44 @@ Pre-registered in `eval_results/watcher_v2_protocol.json` (committed before any 
 - **One regenerated report:** the first run's report mislabeled two diagnostic fields (first and last grid
   point shown as "loosest" and "strictest"). The label fix was committed, the uncommitted report was deleted
   and regenerated. It held no evaluation-half result, and the verdict is unchanged.
+
+## Scheduled-event study (experiment 3), 2026-10-24: underpowered, outcomes not read
+
+Protocol: `eval_results/events_protocol.json` (committed first, `b036512`); report:
+`eval_results/events_v1_2026-10-24.json`; code: `cipher_swarm/events_study.py`
+(`python3 -m cipher_swarm events-study --snapshot <snapshot> --out eval_results/events_v1_<date>.json`).
+
+**Question.** Do FOMC decision days, BLS CPI releases and Deribit monthly expiries (the non-quarterly ones) move realised
+volatility? The unit is the event: the 24 coins at one event are averaged into one observation. The outcome is
+`0.5 * ln(F / R)` (F the 24 h volatility variance from the event's hour, R the trailing 168 h reference), the
+continuous form of `rv24_spike`. The comparator is 3 placebo windows per event with the same UTC weekday and hour, at
+least 3 days from any calendar event. Everything here assumes `lead_time_assumption_days=30` and says so.
+
+**Power gate, before any event outcome.** The SD of the event-minus-placebo difference is estimated from
+placebo-vs-placebo groups only; the study stops if `2.8 * SD / sqrt(n_events)` exceeds the minimum worthwhile effect
+`ln(1.2) = 0.182`.
+
+| | |
+|---|---|
+| Events found in the Hyperliquid window (about 204 days) | 15 (4 FOMC, 7 CPI, 4 monthly expiries); the calendar has 56 |
+| Placebo-vs-placebo groups | 15 |
+| SD of the difference | 0.535 |
+| Minimum detectable difference | 0.387 |
+| Minimum worthwhile effect | 0.182 |
+| Events needed, `ceil((2.8 * SD / 0.182)^2)` | 68 (53 more) |
+| Reachable around | 2028-08-15 |
+
+**Result:** underpowered; **the event outcomes were never read** (a test makes that code path raise while the study is
+underpowered, and a temporary early read makes the test fail).
+
+- [Likely] The date depends on the SD, which comes from only 15 groups (a standard error of roughly 19%); the number of
+  events needed scales with SD squared, so a range of about 47 to 100 events is plausible.
+- **Assumptions of the date:** the calendar's 34 study events after 2026-10-23, then its 2027 rate of 28 a year
+  (8 FOMC, 12 CPI, 8 monthly expiries); every future event's candles are captured in time (Hyperliquid keeps about
+  5,000 hourly candles, so an export at least every 150 days); the SD stays as estimated; the same eligibility and
+  placebo rules; no date changes; the 24-coin universe unchanged.
+- This study is not closed the way experiment 1 is: it has not read an event outcome, so it can be run once, with the
+  same protocol, when a longer candle archive passes the gate. It may not be run again after it has read them.
 
 ## Paired Brier SD and minimum detectable difference (2026-10-23)
 
